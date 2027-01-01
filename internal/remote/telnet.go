@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 
-	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/store"
 )
 
@@ -75,8 +74,8 @@ func (t telnetInput) Write(p []byte) (int, error) {
 	return len(p), err
 }
 
-func (m *Manager) startTelnet(id *crypt.Ident, t *Terminal, items store.Items, h store.Item, _, _ int) (func(), error) {
-	c, release, err := m.dial(id, t.Vault, items, h, 0)
+func (m *Manager) startTelnet(t *Terminal, items store.Items, h store.Item, _, _ int) (func(), error) {
+	c, release, err := m.dial(t.Vault, items, h, 0)
 	if err != nil {
 		return nil, err
 	}

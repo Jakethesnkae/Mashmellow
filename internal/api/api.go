@@ -4,12 +4,9 @@ package api
 
 import (
 	"crypto/subtle"
-	"encoding/hex"
 	"io/fs"
 	"net/http"
-	"sync"
 
-	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
 	"github.com/Jakethesnkae/Mashmellow/internal/remote"
@@ -26,72 +23,58 @@ type API struct {
 	store  *store.Store
 	sync   *syncer.Syncer
 	remote *remote.Manager
-	// console is the browser console: no SSH, and the page itself is the session.
-	console bool
-
-	login sync.Mutex // one sign-in at a time
-	mu    sync.Mutex
-	id    *crypt.Ident // unlocked account, nil while signed out
-	token string       // what this device's own window must present
+	// key lets this device's own window in, and keeps other programs out. The
+	// browser console has none: there, all of this runs inside the page.
+	key string
 }
 
-type route func(r *http.Request, id *crypt.Ident) (any, error)
+type route func(r *http.Request) (any, error)
 
-func New(s *store.Store, y *syncer.Syncer, m *remote.Manager, console bool, web fs.FS) http.Handler {
-	a := &API{store: s, sync: y, remote: m, console: console}
+func New(s *store.Store, y *syncer.Syncer, m *remote.Manager, key string, web fs.FS) http.Handler {
+	a := &API{store: s, sync: y, remote: m, key: key}
 	y.Lost = m.End
 	mux := http.NewServeMux()
 	a.accountRoutes(mux)
 	a.vaultRoutes(mux)
-	if !console {
+	if !a.console() {
 		a.hostRoutes(mux)
 		a.fileRoutes(mux)
-		mux.Handle("/", http.FileServerFS(web))
+		pages := http.FileServerFS(web)
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if given := r.URL.Query().Get("key"); given != "" && a.isKey(given) {
+				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+			pages.ServeHTTP(w, r)
+		})
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { httpx.Error(w, fault.New(404, "No such address.")) })
 	return httpx.Headers(http.NewCrossOriginProtection().Handler(mux))
 }
 
-func (a *API) who(r *http.Request) *crypt.Ident {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.id == nil || a.console {
-		return a.id
+func (a *API) console() bool { return a.key == "" }
+
+func (a *API) isKey(s string) bool { return subtle.ConstantTimeCompare([]byte(s), []byte(a.key)) == 1 }
+
+// mine says whether a request comes from this device's own window.
+func (a *API) mine(r *http.Request) bool {
+	if a.console() {
+		return true
 	}
-	// Other programs on this device can reach the port, so they need the token.
 	c, err := r.Cookie(cookieName)
-	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(a.token)) != 1 {
-		return nil
-	}
-	return a.id
+	return err == nil && a.isKey(c.Value)
 }
 
-func (a *API) start(w http.ResponseWriter, id *crypt.Ident) {
-	token := hex.EncodeToString(crypt.Random(32))
-	a.mu.Lock()
-	a.id, a.token = id, token
-	a.mu.Unlock()
-	a.sync.Start(id)
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-}
-
-// lock signs out: the key leaves memory and everything open ends.
-func (a *API) lock() {
-	a.sync.Stop()
-	a.remote.Shutdown()
-	a.mu.Lock()
-	a.id, a.token = nil, ""
-	a.mu.Unlock()
-}
+var errClosed = &fault.Error{Code: 401, Msg: "Open Mashmellow from its app.", Extra: map[string]string{"closed": "1"}}
 
 func (a *API) auth(fn route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := a.who(r)
-		if id == nil {
-			httpx.Error(w, fault.New(401, "Sign in first."))
+		if !a.mine(r) {
+			httpx.Error(w, errClosed)
 			return
 		}
-		out, err := fn(r, id)
+		out, err := fn(r)
 		if err != nil {
 			httpx.Error(w, err)
 			return

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/wire"
 )
@@ -20,8 +19,8 @@ type forward struct {
 	stop  func()
 }
 
-func (m *Manager) StartForward(id *crypt.Ident, vault, rid string) error {
-	items, err := m.Store.View(id, vault, wire.View)
+func (m *Manager) StartForward(vault, rid string) error {
+	items, err := m.Store.View(vault, wire.View)
 	if err != nil {
 		return err
 	}
@@ -43,7 +42,7 @@ func (m *Manager) StartForward(id *crypt.Ident, vault, rid string) error {
 	if running {
 		return fault.New(409, "That rule is already running.")
 	}
-	c, err := m.Connect(id, vault, r.Data["host"], "")
+	c, err := m.Connect(vault, r.Data["host"], "")
 	if err != nil {
 		return err
 	}

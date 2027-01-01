@@ -11,7 +11,7 @@ const state = () => fetch('http://127.0.0.1:47615/api/state').then((r) => r.json
   const app = spawn(process.argv[2], [...process.argv.slice(3), '--user-data-dir=' + home], { stdio: 'inherit' });
   let s;
   for (let i = 0; i < 60 && !s; i++) { await wait(1000); s = await state(); }
-  if (!s?.ssh || !s.setup) throw new Error('the app did not start: ' + JSON.stringify(s));
+  if (!s?.ssh) throw new Error('the app did not start: ' + JSON.stringify(s));
   await wait(3000); // the window has loaded by now, and must not have crashed
   if (app.exitCode !== null) throw new Error('the app ended by itself');
   app.kill('SIGKILL'); // the worst case: the engine has to notice by itself

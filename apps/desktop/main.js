@@ -13,7 +13,7 @@ function start() {
     let out = '', errors = '';
     child.stdout.on('data', (b) => {
       out += b;
-      const m = out.match(/is at (http:\/\/127\.0\.0\.1:\d+)\r?\n/);
+      const m = out.match(/is at (http:\/\/127\.0\.0\.1:\d+\/\S*)\r?\n/);
       if (m) done(m[1]);
     });
     child.stderr.on('data', (b) => (errors = (errors + b).slice(-2000)));
@@ -31,7 +31,7 @@ function start() {
 function show() {
   win = new BrowserWindow({ width: 1280, height: 820, minWidth: 380, minHeight: 480, backgroundColor: '#1a1820', title: 'Mashmellow', icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
   win.webContents.setWindowOpenHandler(({ url: to }) => { if (to.startsWith('https://')) shell.openExternal(to); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, to) => { if (new URL(to).origin !== url) e.preventDefault(); });
+  win.webContents.on('will-navigate', (e, to) => { if (new URL(to).origin !== new URL(url).origin) e.preventDefault(); });
   win.webContents.session.setPermissionRequestHandler((_, name, ok) => ok(name === 'clipboard-sanitized-write'));
   win.on('closed', () => (win = null));
   win.loadURL(url);

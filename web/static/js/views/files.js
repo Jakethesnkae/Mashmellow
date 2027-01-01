@@ -15,7 +15,9 @@ function pane(hosts, other) {
   const p = { host: null, dir: '', el: h('section', { class: 'stack' }) };
   let list = [], pick = null;
   const path = () => hostPath(p.host.vault, p.host.id);
-  const op = (op, file, to) => call('POST', path() + '/files', { op, path: file, to });
+  // the connection may have closed meanwhile, which can mean asking for the password again
+  const again = (fn) => reach(p.host.vault, fn);
+  const op = (op, file, to) => again(() => call('POST', path() + '/files', { op, path: file, to }));
 
   p.load = async (dir) => {
     const r = await reach(p.host.vault, () => call('GET', path() + '/files?path=' + encodeURIComponent(dir)));
@@ -34,7 +36,7 @@ function pane(hosts, other) {
       if (clash.length && !(await sure('Replace ' + clash.map((f) => f.name).join(', ') + '?', 'The files on the host are overwritten.', 'Replace'))) return;
       for (const f of chosen) {
         toast('Uploading ' + f.name + '…');
-        await call('PUT', path() + '/file?path=' + encodeURIComponent(join(dir, f.name)), f);
+        await again(() => call('PUT', path() + '/file?path=' + encodeURIComponent(join(dir, f.name)), f));
       }
       toast('Uploaded.');
       await p.load(p.dir);

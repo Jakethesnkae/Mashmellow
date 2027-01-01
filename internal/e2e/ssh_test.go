@@ -18,7 +18,6 @@ import (
 // solo is a device without a server, which is all SSH needs.
 func solo(t *testing.T) (*device, string) {
 	d := newDevice(t, t.TempDir())
-	d.call("POST", "/api/create", M{"name": "jake", "password": pass}, 200)
 	return d, d.path("Personal")
 }
 
@@ -154,9 +153,9 @@ func TestTerminal(t *testing.T) {
 		t.Fatalf("the recording is empty: %s", rec)
 	}
 	d.call("POST", v+"/hosts/h1/terminals", M{"cols": 80, "rows": 24}, 200) // and comes back
-	d.call("POST", "/api/logout", nil, 200)
+	d.m.Shutdown()
 	if n := len(d.m.Terminals()); n != 0 {
-		t.Fatalf("%d terminals are still open after signing out", n)
+		t.Fatalf("%d terminals are still open after closing the app", n)
 	}
 }
 

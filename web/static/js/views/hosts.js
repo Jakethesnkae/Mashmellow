@@ -1,4 +1,4 @@
-import { S, all, call, canEdit, newId, reach, hostPath, vaultPath, vaultOf } from '../api.js';
+import { S, all, call, canEdit, editable, newId, reach, hostPath, vaultPath, vaultOf } from '../api.js';
 import { h, svg, act, button, chip, field, values, ask, sure, toast } from '../dom.js';
 import { go, refresh } from '../app.js';
 
@@ -7,7 +7,6 @@ const color = (g) => colors[[...(g || '')].reduce((n, c) => (n * 31 + c.codePoin
 const split = (t) => (t ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 
 let q = '', group = '', tag = '';
-const editable = () => S.vaults.filter(canEdit);
 
 export async function openTerminal(x) {
   const t = await reach(x.vault, () => call('POST', hostPath(x.vault, x.id) + '/terminals', { cols: 100, rows: 30 }));
@@ -22,7 +21,7 @@ export function hosts() {
     const words = q.toLowerCase().replace(/^ssh\s+/, '');
     const found = items.filter((x) => (!group || x.data.group === group) && (!tag || split(x.data.tags).includes(tag)) && [x.data.name, x.data.addr, x.data.user, x.data.tags, x.data.group].join(' ').toLowerCase().includes(words));
     list.replaceChildren(...found.map(card));
-    if (!found.length) list.append(h('p', { class: 'soft' }, items.length ? S.ssh ? 'No saved host matches. Type user@address and press Connect to add one.' : 'No saved host matches.' : 'No hosts yet. Add one, or import your SSH config.'));
+    if (!found.length) list.append(h('p', { class: 'soft', style: 'grid-column:1/-1' }, items.length ? S.ssh ? 'No saved host matches. Type user@address and press Connect to add one.' : 'No saved host matches.' : 'No hosts yet. Add one, or import your SSH config.'));
     return found;
   };
   const quick = async () => {

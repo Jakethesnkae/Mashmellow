@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Jakethesnkae/Mashmellow/internal/store"
 )
 
 func TestTwoDevicesEditAtOnce(t *testing.T) {
@@ -62,8 +64,6 @@ func TestWorksOfflineAndCatchesUp(t *testing.T) {
 	a.call("PUT", v+"/items/x", snippet("made offline", "x"), 200)
 	a.syncNow("offline")
 	a = newDevice(t, copyDir(t, a.dir)) // the app restarts while still offline
-	a.call("POST", "/api/login", M{"password": "wrong wrong"}, 401)
-	a.call("POST", "/api/login", M{"password": pass}, 200)
 	if !a.names("Personal")["made offline"] {
 		t.Fatal("an offline edit was lost over a restart")
 	}
@@ -128,9 +128,9 @@ func TestPasswordChangeReachesOtherDevices(t *testing.T) {
 	a.call("POST", "/api/password", M{"old": pass, "new": "another password"}, 200)
 	a.syncNow("ok")
 	b.syncNow("signin")
-	b.call("POST", "/api/logout", nil, 200)
-	b.call("GET", "/api/backup", nil, 401)
-	b.call("POST", "/api/login", M{"password": "another password"}, 200)
+	b.path("Personal") // still works, it only stopped syncing
+	b.call("POST", "/api/login", M{"server": s.url, "name": "someone", "password": pass}, 409)
+	b.call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": "another password"}, 200)
 	b.syncNow("ok")
 	newDevice(t, t.TempDir()).call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": pass}, 401)
 }
@@ -198,29 +198,118 @@ func TestRevokedAndForgottenDevices(t *testing.T) {
 		}
 	}
 	b.syncNow("signin")
-	b.call("POST", "/api/forget", M{"name": "someone"}, 400)
-	b.call("POST", "/api/forget", M{"name": "jake"}, 200)
-	if b.state()["setup"] != true {
-		t.Fatal("the device still has the account")
-	}
 	b.call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": pass}, 200)
 	b.syncNow("ok")
 }
 
-func TestStartingWithoutAServer(t *testing.T) {
-	s := newServer(t)
+func TestSyncIsOptional(t *testing.T) {
 	a := newDevice(t, t.TempDir())
-	a.call("POST", "/api/create", M{"name": "jake", "password": "short"}, 400)
-	a.call("POST", "/api/create", M{"name": "jake", "password": pass}, 200)
-	a.call("PUT", a.path("Personal")+"/items/1", snippet("local", "x"), 200)
+	v := a.path("Personal") // there from the first start, without any account
+	a.call("PUT", v+"/items/1", snippet("local", "x"), 200)
 	a.syncNow("off")
-	a.call("PUT", a.path("Personal")+"/members/dana", M{"role": "view"}, 409)
-	a.call("POST", "/api/connect", M{"server": "http://example.com", "invite": "code", "password": pass}, 400) // not encrypted
-	a.call("POST", "/api/connect", M{"server": s.url, "invite": "code", "password": "wrong wrong"}, 403)
-	a.call("POST", "/api/connect", M{"server": s.url, "invite": "code", "password": pass}, 200)
+	a.call("PUT", v+"/members/dana", M{"role": "view"}, 409)
+	again := newDevice(t, a.dir)
+	if !again.names("Personal")["local"] {
+		t.Fatal("a snippet was lost over a restart")
+	}
+
+	s := newServer(t)
+	a.call("POST", "/api/register", M{"server": "http://example.com", "invite": "code", "name": "jake", "password": pass}, 400) // not encrypted
+	a.call("POST", "/api/register", M{"server": s.url, "invite": "code", "name": "jake", "password": "short"}, 400)
+	a.call("POST", "/api/register", M{"server": s.url, "invite": "code", "name": "jake", "password": pass}, 200)
 	a.syncNow("ok")
-	if !s.device("jake", pass).names("Personal")["local"] {
-		t.Fatal("what was on the device before did not reach the server")
+	if a.path("Personal") != v {
+		t.Error("turning on sync gave the vault a new ID, which ends its terminals")
+	}
+
+	// a second device that already had something of its own keeps it
+	b := newDevice(t, t.TempDir())
+	b.call("PUT", b.path("Personal")+"/items/2", snippet("from b", "x"), 200)
+	b.call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": pass}, 200)
+	if !b.names("Personal")["local"] || !b.names("From this device")["from b"] {
+		t.Fatalf("vaults after signing in: %v", b.state()["vaults"])
+	}
+	a.syncNow("ok")
+	if !a.names("From this device")["from b"] {
+		t.Fatal("what the second device had did not reach the first")
+	}
+
+	// leaving keeps the vaults, and coming back does not double them
+	b.call("POST", "/api/leave", nil, 200)
+	b.syncNow("off")
+	b.call("PUT", b.path("Personal")+"/items/3", snippet("made alone", "x"), 200)
+	b.call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": pass}, 200)
+	b.syncNow("ok")
+	a.syncNow("ok")
+	if n := len(a.state()["vaults"].([]any)); n != 2 || !a.names("Personal")["made alone"] {
+		t.Fatalf("%d vaults after coming back: %v", n, a.state()["vaults"])
+	}
+
+	// or with somebody else's account on the same server
+	code := a.call("POST", "/api/invites", nil, 200)["code"]
+	b.call("POST", "/api/leave", nil, 200)
+	b.call("POST", "/api/register", M{"server": s.url, "invite": code, "name": "dana", "password": pass}, 200)
+	b.syncNow("ok")
+	if !b.names("Personal")["made alone"] || len(b.state()["vaults"].([]any)) != 2 {
+		t.Fatal("the vaults did not move to the new account")
+	}
+	a.call("PUT", a.path("Personal")+"/items/4", snippet("private", "x"), 200)
+	a.syncNow("ok")
+	b.syncNow("ok")
+	if b.names("Personal")["private"] {
+		t.Fatal("two accounts ended up in one vault")
+	}
+}
+
+func TestLeavingDropsOtherPeoplesVaults(t *testing.T) {
+	s, jake := first(t)
+	dana := s.join(jake, "dana")
+	jake.call("POST", "/api/vaults", M{"name": "Team"}, 200)
+	jake.call("PUT", jake.path("Team")+"/members/dana", M{"role": "view"}, 200)
+	dana.syncNow("ok")
+	dana.path("Team")
+	s.down.Store(true)
+	dana.call("POST", "/api/leave", nil, 409) // unsent changes could be lost
+	s.down.Store(false)
+	dana.call("POST", "/api/leave", nil, 200)
+	if dana.vault("Team") != nil || dana.vault("Personal") == nil {
+		t.Fatalf("after leaving: %v", dana.state()["vaults"])
+	}
+}
+
+func TestDeviceKey(t *testing.T) {
+	s, a := first(t)
+	dir := copyDir(t, a.dir) // the files turn up on another computer, without the key
+	os.Remove(filepath.Join(dir, "device.key"))
+	b := newDevice(t, dir)
+	if st := b.state(); st["locked"] != true || has(st, "vaults") {
+		t.Fatalf("vaults open without the key: %v", st)
+	}
+	b.call("POST", "/api/vaults", M{"name": "x"}, 403)
+	b.call("POST", "/api/unlock", M{"password": "wrong wrong"}, 403)
+	b.call("POST", "/api/unlock", M{"password": pass}, 200)
+	b.path("Personal")
+	b.syncNow("signin")
+	b.call("POST", "/api/login", M{"server": s.url, "name": "jake", "password": pass}, 200)
+	b.syncNow("ok")
+
+	dir = copyDir(t, newDevice(t, t.TempDir()).dir)
+	os.Remove(filepath.Join(dir, "device.key"))
+	if _, err := store.Open(dir); err == nil {
+		t.Fatal("vaults that cannot be opened were silently replaced")
+	}
+}
+
+func TestTwoProgramsShareAFolder(t *testing.T) {
+	a := newDevice(t, t.TempDir())
+	b := newDevice(t, a.dir)
+	v := a.path("Personal")
+	for i := range 10 {
+		a.call("PUT", fmt.Sprintf("%s/items/a%d", v, i), snippet(fmt.Sprintf("a%d", i), "x"), 200)
+		b.call("PUT", fmt.Sprintf("%s/items/b%d", v, i), snippet(fmt.Sprintf("b%d", i), "x"), 200)
+	}
+	if n := len(a.names("Personal")); n != 20 {
+		t.Fatalf("%d of 20 snippets are left", n)
 	}
 }
 

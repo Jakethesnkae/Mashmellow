@@ -75,10 +75,17 @@ func newDevice(t *testing.T, dir string) *device {
 		t.Fatal(err)
 	}
 	m, y := remote.New(s), syncer.New(s, "test device")
-	h := httptest.NewServer(api.New(s, y, m, false, fstest.MapFS{"index.html": {Data: []byte("hi")}}))
+	h := httptest.NewServer(api.New(s, y, m, "window", fstest.MapFS{"index.html": {Data: []byte("hi")}}))
 	t.Cleanup(func() { y.Stop(); m.Shutdown(); h.Close() })
 	jar, _ := cookiejar.New(nil)
-	return &device{t, dir, h.URL, &http.Client{Jar: jar}, m}
+	d := &device{t, dir, h.URL, &http.Client{Jar: jar}, m}
+	if s := d.state(); s["closed"] != true || has(s, "vaults") {
+		t.Fatalf("another program on the device gets in: %v", s)
+	}
+	d.call("GET", "/?key=wrong", nil, 200)
+	d.call("POST", "/api/vaults", M{"name": "x"}, 401)
+	d.call("GET", "/?key=window", nil, 200)
+	return d
 }
 
 func (d *device) call(method, path string, in any, want int) M {
@@ -167,8 +174,8 @@ func host(addr net.Addr, data M) M {
 // first sets up a server, its admin jake, and his first device.
 func first(t *testing.T) (*server, *device) {
 	s, d := newServer(t), newDevice(t, t.TempDir())
-	d.call("POST", "/api/create", M{"server": s.url, "invite": "wrong", "name": "jake", "password": pass}, 403)
-	d.call("POST", "/api/create", M{"server": s.url, "invite": "code", "name": "jake", "password": pass}, 200)
+	d.call("POST", "/api/register", M{"server": s.url, "invite": "wrong", "name": "jake", "password": pass}, 403)
+	d.call("POST", "/api/register", M{"server": s.url, "invite": "code", "name": "jake", "password": pass}, 200)
 	d.syncNow("ok")
 	return s, d
 }
@@ -185,9 +192,9 @@ func (s *server) join(admin *device, name string) *device {
 	s.t.Helper()
 	code := admin.call("POST", "/api/invites", nil, 200)["code"]
 	d := newDevice(s.t, s.t.TempDir())
-	d.call("POST", "/api/create", M{"server": s.url, "invite": code, "name": name, "password": name + "'s password"}, 200)
+	d.call("POST", "/api/register", M{"server": s.url, "invite": code, "name": name, "password": name + "'s password"}, 200)
 	e := newDevice(s.t, s.t.TempDir())
-	e.call("POST", "/api/create", M{"server": s.url, "invite": code, "name": "other", "password": pass}, 403) // works once
+	e.call("POST", "/api/register", M{"server": s.url, "invite": code, "name": "other", "password": pass}, 403) // works once
 	admin.syncNow("ok")
 	return d
 }

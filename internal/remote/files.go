@@ -23,8 +23,8 @@ type File struct {
 }
 
 // files opens SFTP for one request. Opening a channel on a live connection is cheap.
-func (m *Manager) files(id *crypt.Ident, vault, host string) (*sftp.Client, func(), error) {
-	c, err := m.Connect(id, vault, host, "")
+func (m *Manager) files(vault, host string) (*sftp.Client, func(), error) {
+	c, err := m.Connect(vault, host, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,8 +49,8 @@ func fileErr(err error) error {
 	return fault.New(502, "The host said: %v", err)
 }
 
-func (m *Manager) List(id *crypt.Ident, vault, host, dir string) (string, []File, error) {
-	s, done, err := m.files(id, vault, host)
+func (m *Manager) List(vault, host, dir string) (string, []File, error) {
+	s, done, err := m.files(vault, host)
 	if err != nil {
 		return "", nil, err
 	}
@@ -86,8 +86,8 @@ func (m *Manager) List(id *crypt.Ident, vault, host, dir string) (string, []File
 }
 
 // Download calls start with the size before the first byte is written.
-func (m *Manager) Download(id *crypt.Ident, vault, host, file string, w io.Writer, start func(size int64)) error {
-	s, done, err := m.files(id, vault, host)
+func (m *Manager) Download(vault, host, file string, w io.Writer, start func(size int64)) error {
+	s, done, err := m.files(vault, host)
 	if err != nil {
 		return err
 	}
@@ -111,8 +111,8 @@ func (m *Manager) Download(id *crypt.Ident, vault, host, file string, w io.Write
 
 // Upload writes next to the target first, so a broken upload never leaves half
 // a file under the real name.
-func (m *Manager) Upload(id *crypt.Ident, vault, host, file string, r io.Reader) error {
-	s, done, err := m.files(id, vault, host)
+func (m *Manager) Upload(vault, host, file string, r io.Reader) error {
+	s, done, err := m.files(vault, host)
 	if err != nil {
 		return err
 	}
@@ -158,11 +158,11 @@ func upload(s *sftp.Client, file string, r io.Reader) error {
 func isRoot(p string) bool { return path.Clean("/"+p) == "/" }
 
 // FileOp is mkdir, rename, chmod or delete.
-func (m *Manager) FileOp(id *crypt.Ident, vault, host, op, file, to string) error {
+func (m *Manager) FileOp(vault, host, op, file, to string) error {
 	if isRoot(file) {
 		return fault.New(400, "Pick a file or folder first.")
 	}
-	s, done, err := m.files(id, vault, host)
+	s, done, err := m.files(vault, host)
 	if err != nil {
 		return err
 	}
@@ -195,13 +195,13 @@ func (m *Manager) FileOp(id *crypt.Ident, vault, host, op, file, to string) erro
 }
 
 // Copy sends one file straight from host to host, through this server.
-func (m *Manager) Copy(id *crypt.Ident, fromVault, from, file, toVault, to, dir string) error {
-	src, done, err := m.files(id, fromVault, from)
+func (m *Manager) Copy(fromVault, from, file, toVault, to, dir string) error {
+	src, done, err := m.files(fromVault, from)
 	if err != nil {
 		return err
 	}
 	defer done()
-	dst, done2, err := m.files(id, toVault, to)
+	dst, done2, err := m.files(toVault, to)
 	if err != nil {
 		return err
 	}

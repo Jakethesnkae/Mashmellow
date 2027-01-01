@@ -81,15 +81,15 @@ type Event struct {
 	Data string `json:"data"`
 }
 
-func (m *Manager) Recording(id *crypt.Ident, rid string) ([]Event, error) {
-	items, err := m.Store.Local(id)
+func (m *Manager) Recording(rid string) ([]Event, error) {
+	items, err := m.Store.Local()
 	if err != nil {
 		return nil, err
 	}
 	if items[rid].Kind != "log" {
 		return nil, fault.New(404, "That recording does not exist.")
 	}
-	key := id.LocalKey()
+	key := m.Store.Key()
 	f, err := os.Open(m.Store.RecordingPath(rid))
 	if err != nil {
 		return nil, fault.New(404, "That session was not recorded.")

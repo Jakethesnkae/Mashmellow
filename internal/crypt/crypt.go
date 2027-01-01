@@ -1,7 +1,8 @@
 // Package crypt is every cryptographic step in one place. It runs on devices
 // and in the browser console. The sync server never holds a key.
 //
-// A password becomes two independent keys. One unlocks the person's private
+// Without syncing there is no password: each device has a random key of its
+// own. For syncing, a password becomes two independent keys. One unlocks the person's private
 // key and never leaves the device. The other proves who they are to the
 // server. Each vault has its own random key, sealed to every member.
 package crypt
@@ -54,19 +55,12 @@ func derive(key []byte, label string) []byte {
 	return k
 }
 
-// LocalKey encrypts what stays on this device.
-func (id *Ident) LocalKey() []byte { return derive(id.Priv[:], "mashmellow device") }
-
-// NewIdent makes a person's key pair, and its private half locked with unlock.
-func NewIdent(name string, unlock []byte) (*Ident, []byte, error) {
+func NewIdent(name string) (*Ident, error) {
 	pub, priv, err := box.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	id := &Ident{name, pub, priv}
-	return id, id.Lock(unlock), nil
+	return &Ident{name, pub, priv}, err
 }
 
+// Lock encrypts the private half with the key from a password, or a device's own.
 func (id *Ident) Lock(unlock []byte) []byte { return Seal(unlock, "priv:"+id.Name, id.Priv[:]) }
 
 func Unlock(name string, pub, locked, unlock []byte) (*Ident, error) {

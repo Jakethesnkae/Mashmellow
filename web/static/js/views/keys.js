@@ -1,8 +1,8 @@
-import { S, all, call, canEdit, vaultPath } from '../api.js';
+import { all, call, canEdit, editable, vaultPath } from '../api.js';
 import { h, button, ask, sure, toast } from '../dom.js';
 import { refresh } from '../app.js';
 
-const vaults = () => ({ name: 'vault', label: 'Save in', options: S.vaults.filter(canEdit).map((v) => [v.id, v.name]) });
+const vaults = () => ({ name: 'vault', label: 'Save in', options: editable().map((v) => [v.id, v.name]) });
 const add = async (o) => { if (await ask({ ...o, save: ({ vault, ...f }) => call('POST', vaultPath(vault) + '/keys', f) })) await refresh(); };
 
 export function keys() {

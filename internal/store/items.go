@@ -31,7 +31,7 @@ var writable = map[string][]string{
 	"rule":    {"name", "type", "host", "bind", "target"},
 }
 
-func (s *Store) PutItem(id *crypt.Ident, vid, iid string, in Item) error {
+func (s *Store) PutItem(vid, iid string, in Item) error {
 	fields, ok := writable[in.Kind]
 	if !ok || len(iid) > 64 || iid == "" {
 		return fault.New(400, "That cannot be saved.")
@@ -39,7 +39,7 @@ func (s *Store) PutItem(id *crypt.Ident, vid, iid string, in Item) error {
 	if strings.TrimSpace(in.Data["name"]) == "" {
 		return fault.New(400, "Give it a name.")
 	}
-	return s.Edit(id, vid, wire.Edit, func(items Items) error {
+	return s.Edit(vid, wire.Edit, func(items Items) error {
 		old := items[iid]
 		if old.ID != "" && old.Kind != in.Kind {
 			return fault.New(409, "That item is of another kind.")
@@ -72,8 +72,8 @@ func (s *Store) PutItem(id *crypt.Ident, vid, iid string, in Item) error {
 	})
 }
 
-func (s *Store) DropItem(id *crypt.Ident, vid, iid string) error {
-	return s.Edit(id, vid, wire.Edit, func(items Items) error {
+func (s *Store) DropItem(vid, iid string) error {
+	return s.Edit(vid, wire.Edit, func(items Items) error {
 		for _, o := range items {
 			if o.Data["key"] == iid || o.Data["via"] == iid || o.Kind == "rule" && o.Data["host"] == iid {
 				return fault.New(409, "%s still uses this.", o.Data["name"])
@@ -88,27 +88,27 @@ const keepLogs = 500
 
 // Local items stay on this device: session logs, and host keys accepted by
 // someone who may not edit the vault.
-func (s *Store) Local(id *crypt.Ident) (out Items, err error) {
-	err = s.file.Read(func(d *data) error { out, err = readLocal(d, id); return err })
+func (s *Store) Local() (out Items, err error) {
+	err = s.file.Read(func(d *data) error { out, err = s.readLocal(d); return err })
 	return out, err
 }
 
-func readLocal(d *data, id *crypt.Ident) (Items, error) {
+func (s *Store) readLocal(d *data) (Items, error) {
 	out := Items{}
 	if d.Local == nil {
 		return out, nil
 	}
-	b, err := crypt.Open(id.LocalKey(), "local", d.Local)
+	b, err := crypt.Open(s.key, "local", d.Local)
 	if err != nil {
 		return nil, err
 	}
 	return out, json.Unmarshal(b, &out)
 }
 
-func (s *Store) EditLocal(id *crypt.Ident, fn func(Items) error) error {
+func (s *Store) EditLocal(fn func(Items) error) error {
 	var old []string
 	err := s.file.Change(func(d *data) error {
-		items, err := readLocal(d, id)
+		items, err := s.readLocal(d)
 		if err != nil {
 			return err
 		}
@@ -134,7 +134,7 @@ func (s *Store) EditLocal(id *crypt.Ident, fn func(Items) error) error {
 		}
 		b, err := json.Marshal(items)
 		if err == nil {
-			d.Local = crypt.Seal(id.LocalKey(), "local", b)
+			d.Local = crypt.Seal(s.key, "local", b)
 		}
 		return err
 	})

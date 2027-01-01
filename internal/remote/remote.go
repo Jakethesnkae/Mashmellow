@@ -140,15 +140,15 @@ func (m *Manager) Shutdown() {
 
 // Connect returns the open connection to a host, making it if needed. The
 // password is only used for hosts that have none saved.
-func (m *Manager) Connect(id *crypt.Ident, vault, host, password string) (*conn, error) {
-	return m.connect(id, vault, host, password, 0)
+func (m *Manager) Connect(vault, host, password string) (*conn, error) {
+	return m.connect(vault, host, password, 0)
 }
 
-func (m *Manager) connect(id *crypt.Ident, vault, host, password string, hops int) (*conn, error) {
+func (m *Manager) connect(vault, host, password string, hops int) (*conn, error) {
 	if hops > maxHops {
 		return nil, fault.New(400, "Too many jump hosts in a row.")
 	}
-	items, err := m.Store.View(id, vault, wire.View) // checked every time, so lost access counts at once
+	items, err := m.Store.View(vault, wire.View) // checked every time, so lost access counts at once
 	if err != nil {
 		return nil, err
 	}
@@ -168,11 +168,11 @@ func (m *Manager) connect(id *crypt.Ident, vault, host, password string, hops in
 	}
 	m.mu.Unlock()
 
-	cfg, err := m.clientConfig(id, vault, items, h, password)
+	cfg, err := m.clientConfig(vault, items, h, password)
 	if err != nil {
 		return nil, err
 	}
-	nc, release, err := m.dial(id, vault, items, h, hops)
+	nc, release, err := m.dial(vault, items, h, hops)
 	if err != nil {
 		return nil, err
 	}
@@ -246,13 +246,13 @@ func address(h store.Item) string {
 }
 
 // dial opens the plain connection, straight or through the jump host.
-func (m *Manager) dial(id *crypt.Ident, vault string, items store.Items, h store.Item, hops int) (net.Conn, func(), error) {
+func (m *Manager) dial(vault string, items store.Items, h store.Item, hops int) (net.Conn, func(), error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
 	release := func() {}
 	dial := (&net.Dialer{}).DialContext
 	if via := h.Data["via"]; via != "" {
-		j, err := m.connect(id, vault, via, "", hops+1)
+		j, err := m.connect(vault, via, "", hops+1)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -272,7 +272,7 @@ type hostConfig struct {
 	hostErr error
 }
 
-func (m *Manager) clientConfig(id *crypt.Ident, vault string, items store.Items, h store.Item, password string) (*hostConfig, error) {
+func (m *Manager) clientConfig(vault string, items store.Items, h store.Item, password string) (*hostConfig, error) {
 	d := h.Data
 	if d["user"] == "" {
 		return nil, fault.New(400, "Give %s a username first.", d["name"])
@@ -302,7 +302,7 @@ func (m *Manager) clientConfig(id *crypt.Ident, vault string, items store.Items,
 	}
 
 	where := trustName(items, h)
-	local, err := m.Store.Local(id)
+	local, err := m.Store.Local()
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +356,7 @@ func trustName(items store.Items, h store.Item) string {
 }
 
 // Trust saves a host key that this server itself saw moments ago.
-func (m *Manager) Trust(id *crypt.Ident, vault, where, fp string) error {
+func (m *Manager) Trust(vault, where, fp string) error {
 	k := vault + "|" + where + "|" + fp
 	m.mu.Lock()
 	pk := m.pending[k]
@@ -374,10 +374,10 @@ func (m *Manager) Trust(id *crypt.Ident, vault, where, fp string) error {
 		items[iid] = store.Item{ID: iid, Kind: "known", Data: map[string]string{"name": where, "where": where, "type": pk.Type(), "fingerprint": fp, "blob": base64.StdEncoding.EncodeToString(pk.Marshal()), "seen": time.Now().UTC().Format(time.RFC3339)}}
 		return nil
 	}
-	if _, err := m.Store.View(id, vault, wire.Edit); err == nil {
-		return m.Store.Edit(id, vault, wire.Edit, add)
+	if _, err := m.Store.View(vault, wire.Edit); err == nil {
+		return m.Store.Edit(vault, wire.Edit, add)
 	}
-	return m.Store.EditLocal(id, func(items store.Items) error { // may not edit the vault, so only for this device
+	return m.Store.EditLocal(func(items store.Items) error { // may not edit the vault, so only for this device
 		if err := add(items); err != nil {
 			return err
 		}

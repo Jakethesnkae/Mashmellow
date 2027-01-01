@@ -36,7 +36,7 @@ async function send(method, path, data) {
 export async function call(method, path, data) {
   const { status, out } = await send(method, path, data);
   if (status === 200) return out;
-  if (status === 401 && S.user) location.reload();
+  if (out.extra?.closed) location.reload();
   throw Object.assign(new Error(out.error ?? 'Something went wrong (' + status + ').'), { extra: out.extra ?? {} });
 }
 
@@ -46,7 +46,7 @@ export async function load() {
     await startConsole();
     s = await call('GET', '/state');
   }
-  if (inPage) s.fresh = (await (await fetch('/v1/hello')).json()).setup;
+  if (inPage && !s.server) s.fresh = (await (await fetch('/v1/hello')).json()).setup;
   for (const k of Object.keys(S)) delete S[k];
   Object.assign(S, s);
 }
@@ -54,6 +54,12 @@ export async function load() {
 export const vaultPath = (v) => '/vaults/' + v;
 export const hostPath = (v, h) => `/vaults/${v}/hosts/${h}`;
 export const canEdit = (v) => v && v.role !== 'view';
+// editable is where new things can go. The first is the default.
+export function editable() {
+  const v = S.vaults.filter(canEdit);
+  if (!v.length) throw new Error('There is no vault you can change. Add one under Vaults.');
+  return v;
+}
 export const vaultOf = (id) => S.vaults.find((v) => v.id === id);
 
 // all lists items of a kind over every vault, each with its vault attached.

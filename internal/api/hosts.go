@@ -10,39 +10,41 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
-	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
 )
 
 type size struct{ Cols, Rows int }
 
+// ahead is how much output may be on its way to a window that has not said it
+// has drawn it. The terminal library loses data if it is flooded.
+const ahead = 512 << 10
+
 func (a *API) hostRoutes(mux *http.ServeMux) {
 	const host = "/api/vaults/{v}/hosts/{h}"
-	mux.HandleFunc("POST "+host+"/connect", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
+	mux.HandleFunc("POST "+host+"/connect", a.auth(func(r *http.Request) (any, error) {
 		in, err := body[struct{ Password string }](r)
 		if err != nil {
 			return nil, err
 		}
-		_, err = a.remote.Connect(id, r.PathValue("v"), r.PathValue("h"), in.Password)
+		_, err = a.remote.Connect(r.PathValue("v"), r.PathValue("h"), in.Password)
 		return nil, err
 	}))
-	mux.HandleFunc("POST "+host+"/terminals", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
+	mux.HandleFunc("POST "+host+"/terminals", a.auth(func(r *http.Request) (any, error) {
 		in, err := body[size](r)
 		if err != nil {
 			return nil, err
 		}
-		t, err := a.remote.OpenTerminal(id, r.PathValue("v"), r.PathValue("h"), in.Cols, in.Rows)
+		t, err := a.remote.OpenTerminal(r.PathValue("v"), r.PathValue("h"), in.Cols, in.Rows)
 		return map[string]string{"id": t}, err
 	}))
-	mux.HandleFunc("POST /api/vaults/{v}/trust", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
+	mux.HandleFunc("POST /api/vaults/{v}/trust", a.auth(func(r *http.Request) (any, error) {
 		in, err := body[struct{ Where, Fingerprint string }](r)
 		if err != nil {
 			return nil, err
 		}
-		return nil, a.remote.Trust(id, r.PathValue("v"), in.Where, in.Fingerprint)
+		return nil, a.remote.Trust(r.PathValue("v"), in.Where, in.Fingerprint)
 	}))
-	mux.HandleFunc("POST /api/vaults/{v}/run", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
+	mux.HandleFunc("POST /api/vaults/{v}/run", a.auth(func(r *http.Request) (any, error) {
 		in, err := body[struct {
 			Hosts []string
 			Code  string
@@ -50,29 +52,29 @@ func (a *API) hostRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return a.remote.Run(id, r.PathValue("v"), in.Hosts, in.Code)
+		return a.remote.Run(r.PathValue("v"), in.Hosts, in.Code)
 	}))
-	mux.HandleFunc("POST /api/vaults/{v}/forwards/{id}", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
-		return nil, a.remote.StartForward(id, r.PathValue("v"), r.PathValue("id"))
+	mux.HandleFunc("POST /api/vaults/{v}/forwards/{id}", a.auth(func(r *http.Request) (any, error) {
+		return nil, a.remote.StartForward(r.PathValue("v"), r.PathValue("id"))
 	}))
-	mux.HandleFunc("DELETE /api/vaults/{v}/forwards/{id}", a.auth(func(r *http.Request, _ *crypt.Ident) (any, error) {
+	mux.HandleFunc("DELETE /api/vaults/{v}/forwards/{id}", a.auth(func(r *http.Request) (any, error) {
 		a.remote.StopForward(r.PathValue("id"))
 		return nil, nil
 	}))
-	mux.HandleFunc("DELETE /api/terminals/{id}", a.auth(func(r *http.Request, _ *crypt.Ident) (any, error) {
+	mux.HandleFunc("DELETE /api/terminals/{id}", a.auth(func(r *http.Request) (any, error) {
 		return nil, a.remote.CloseTerminal(r.PathValue("id"))
 	}))
-	mux.HandleFunc("GET /api/recordings/{id}", a.auth(func(r *http.Request, id *crypt.Ident) (any, error) {
-		return a.remote.Recording(id, r.PathValue("id"))
+	mux.HandleFunc("GET /api/recordings/{id}", a.auth(func(r *http.Request) (any, error) {
+		return a.remote.Recording(r.PathValue("id"))
 	}))
 	mux.HandleFunc("GET /api/terminals/{id}/ws", a.socket)
 }
 
 // socket carries a terminal: binary messages are its bytes in both directions,
-// text messages from the browser are resizes.
+// text messages from the window are its size and how many bytes it has drawn.
 func (a *API) socket(w http.ResponseWriter, r *http.Request) {
-	if a.who(r) == nil {
-		httpx.Error(w, fault.New(401, "Sign in first."))
+	if !a.mine(r) {
+		httpx.Error(w, errClosed)
 		return
 	}
 	t, err := a.remote.Terminal(r.PathValue("id"))
@@ -88,9 +90,10 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	past, next, detach := t.Attach()
+	past, view, detach := t.Attach()
 	defer detach()
 
+	drawn := make(chan int, 16)
 	go func() {
 		defer cancel()
 		for {
@@ -98,18 +101,27 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
-			if a.who(r) == nil {
-				return // signed out meanwhile
-			}
 			if kind == websocket.MessageBinary {
 				if t.Input(b) != nil {
 					return
 				}
 				continue
 			}
-			var z size
-			if json.Unmarshal(b, &z) == nil && z.Cols > 0 && z.Rows > 0 {
-				t.Resize(z.Cols, z.Rows)
+			var in struct {
+				size
+				Drawn int
+			}
+			if json.Unmarshal(b, &in) != nil {
+				return
+			}
+			if in.Cols > 0 && in.Rows > 0 {
+				t.Resize(in.Cols, in.Rows)
+			}
+			if in.Drawn > 0 {
+				select {
+				case drawn <- in.Drawn:
+				case <-ctx.Done():
+				}
 			}
 		}
 	}()
@@ -124,12 +136,19 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
+	waiting := len(past)
 	for {
+		next := view.Next
+		if waiting > ahead {
+			next = nil // let the window catch up first
+		}
 		select {
+		case n := <-drawn:
+			waiting -= n
 		case <-ctx.Done():
 			return
 		case <-ping.C:
-			if a.who(r) == nil || c.Ping(ctx) != nil {
+			if c.Ping(ctx) != nil {
 				return
 			}
 		case b, ok := <-next:
@@ -137,13 +156,14 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 				if t.Ended() {
 					c.Close(4000, "ended")
 				} else {
-					c.Close(4001, "too slow")
+					c.Close(4001, "stopped reading")
 				}
 				return
 			}
 			if send(b) != nil {
 				return
 			}
+			waiting += len(b)
 		}
 	}
 }

@@ -29,6 +29,15 @@ type device struct {
 	ID, Owner, Name string
 	Token           []byte // hash
 	Seen            int64
+	Brief           bool
+}
+
+func (v *device) expired() bool {
+	life := deviceLife
+	if v.Brief {
+		life = 24 * time.Hour
+	}
+	return time.Since(time.Unix(v.Seen, 0)) > life
 }
 
 type data struct {
@@ -124,16 +133,15 @@ func (s *Store) Register(in wire.Register, setupCode string) (string, error) {
 			return fault.New(409, "That name is taken.")
 		}
 		d.Accounts[in.Account.Name] = &account{Account: in.Account, Check: hash(in.SignIn), Admin: first, Created: time.Now().Unix()}
-		token = addDevice(d, in.Account.Name, in.Device)
+		token = addDevice(d, in.Account.Name, in.Device, in.Brief)
 		return nil
 	})
 	return token, err
 }
 
-func addDevice(d *data, owner, name string) string {
-	old := time.Now().Add(-deviceLife).Unix()
+func addDevice(d *data, owner, name string, brief bool) string {
 	for k, v := range d.Devices {
-		if v.Seen < old {
+		if v.expired() {
 			delete(d.Devices, k)
 		}
 	}
@@ -145,7 +153,7 @@ func addDevice(d *data, owner, name string) string {
 	}
 	token := hex.EncodeToString(crypt.Random(32))
 	id := crypt.NewID()
-	d.Devices[id] = &device{id, owner, name, hash([]byte(token)), time.Now().Unix()}
+	d.Devices[id] = &device{id, owner, name, hash([]byte(token)), time.Now().Unix(), brief}
 	return token
 }
 
@@ -165,7 +173,7 @@ func (s *Store) Login(in wire.Login) (out wire.Session, err error) {
 				return err
 			}
 		}
-		out = wire.Session{Token: addDevice(d, in.Name, in.Device), Account: a.Account}
+		out = wire.Session{Token: addDevice(d, in.Name, in.Device, in.Brief), Account: a.Account}
 		return nil
 	})
 	return out, err
@@ -186,7 +194,7 @@ func (s *Store) who(token string) (*device, error) {
 	want := hash([]byte(token))
 	s.file.Read(func(d *data) error {
 		for _, v := range d.Devices {
-			if subtle.ConstantTimeCompare(v.Token, want) == 1 && time.Since(time.Unix(v.Seen, 0)) < deviceLife {
+			if subtle.ConstantTimeCompare(v.Token, want) == 1 && !v.expired() {
 				c := *v
 				out = &c
 			}
@@ -215,7 +223,7 @@ func (s *Store) Me(dev *device) (me wire.Me, err error) {
 		}
 		me = wire.Me{Name: a.Name, Admin: a.Admin, TOTP: a.TOTP != nil, Devices: []wire.Device{}, People: map[string][]byte{}}
 		for _, v := range d.Devices {
-			if v.Owner == a.Name {
+			if v.Owner == a.Name && !v.expired() {
 				me.Devices = append(me.Devices, wire.Device{ID: v.ID, Name: v.Name, Seen: v.Seen, Current: v.ID == dev.ID})
 			}
 		}

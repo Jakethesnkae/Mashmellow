@@ -1,6 +1,6 @@
-import { S, load, call } from './api.js';
+import { S, load } from './api.js';
 import { h, svg, act, toast } from './dom.js';
-import { login } from './views/login.js';
+import { login, unlock, closed } from './views/login.js';
 import { hosts } from './views/hosts.js';
 import { keys } from './views/keys.js';
 import { forwarding } from './views/forwarding.js';
@@ -19,8 +19,8 @@ const pages = {
   snippets: ['Snippets', 'M8 6l-5 6 5 6M16 6l5 6-5 6', snippets],
   known: ['Known hosts', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4', known],
   logs: ['Session logs', 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0', logs],
-  people: ['Vaults and people', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7M19 15a6 6 0 0 1 3 6', people],
-  server: ['Account and sync', 'M4 7c0-5 16-5 16 0v10c0 5-16 5-16 0zM4 7c0 5 16 5 16 0', server],
+  people: ['Vaults', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 7M19 15a6 6 0 0 1 3 6', people],
+  server: ['Sync', 'M4 7c0-5 16-5 16 0v10c0 5-16 5-16 0zM4 7c0 5 16 5 16 0', server],
 };
 
 const root = document.getElementById('app');
@@ -38,7 +38,7 @@ export async function refresh() {
   draw();
 }
 
-const syncText = { off: 'On this device only', ok: 'Synced', offline: 'Offline', signin: 'Sign in to sync', error: 'Sync problem' };
+const syncText = { off: 'Sync is off', ok: 'Synced', offline: 'Offline', signin: 'Sign in to sync', error: 'Sync problem' };
 // what needs SSH stays out of the browser console
 const inConsole = (id) => !['forwarding', 'logs'].includes(id);
 
@@ -57,7 +57,11 @@ const tab = (text, on, fn) => h('button', { class: 'chip', 'aria-pressed': Strin
 
 function draw() {
   document.querySelector('.panel')?.remove();
-  if (!S.user) return root.replaceChildren(login());
+  // Only the browser console needs an account. The apps open right away.
+  if (S.closed) return root.replaceChildren(closed());
+  if (S.locked) return root.replaceChildren(unlock());
+  if (S.error) return root.replaceChildren(h('p', { class: 'login err' }, S.error));
+  if (!S.ssh && !S.server) return root.replaceChildren(login());
   if (view === 'terminal' && !S.terminals.some((t) => t.id === arg)) view = 'hosts';
   let body;
   if (view === 'terminal') body = terminal(arg);
@@ -76,20 +80,18 @@ const same = () => JSON.stringify({ ...S, sync: S.sync.state, vaults: S.vaults.m
 
 // Pick up changes from other devices, but never under someone's fingers.
 async function sync() {
-  if (!S.user || document.hidden || view === 'files' || document.querySelector('dialog, .panel') || document.activeElement?.matches('.page input, .page textarea, .page select')) return;
+  if (!S.vaults || document.hidden || view === 'files' || document.querySelector('dialog, .panel') || document.activeElement?.matches('.page input, .page textarea, .page select')) return;
   const before = same();
   try {
     await load();
   } catch {
     return;
   }
-  if (same() === before) return;
+  if (!S.vaults || same() === before) return S.vaults ? undefined : draw();
   if (view === 'terminal' && S.terminals?.some((t) => t.id === arg)) root.querySelector('.top').replaceWith(top());
   else draw();
 }
 setInterval(sync, 5000);
 document.addEventListener('visibilitychange', sync);
-
-export const signOut = () => call('POST', '/logout').then(() => location.reload());
 
 refresh().catch((e) => toast(e.message));

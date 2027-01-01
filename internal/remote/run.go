@@ -7,7 +7,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 )
 
@@ -38,22 +37,22 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 // Run sends one script to many hosts at once.
-func (m *Manager) Run(id *crypt.Ident, vault string, hosts []string, code string) ([]RunResult, error) {
+func (m *Manager) Run(vault string, hosts []string, code string) ([]RunResult, error) {
 	if code == "" || len(hosts) == 0 || len(hosts) > 200 {
 		return nil, fault.New(400, "Pick a script and 1 to 200 hosts.")
 	}
 	out := make([]RunResult, len(hosts))
 	var wg sync.WaitGroup
 	for i, h := range hosts {
-		wg.Go(func() { out[i] = m.runOne(id, vault, h, code) })
+		wg.Go(func() { out[i] = m.runOne(vault, h, code) })
 	}
 	wg.Wait()
 	return out, nil
 }
 
-func (m *Manager) runOne(id *crypt.Ident, vault, host, code string) RunResult {
+func (m *Manager) runOne(vault, host, code string) RunResult {
 	r := RunResult{Host: host}
-	c, err := m.Connect(id, vault, host, "")
+	c, err := m.Connect(vault, host, "")
 	if err != nil {
 		r.Error = err.Error()
 		return r

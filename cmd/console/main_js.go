@@ -30,7 +30,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	h := api.New(s, syncer.New(s, "Browser"), remote.New(s), true, nil)
+	y := syncer.New(s, "Browser")
+	y.Brief = true
+	h := api.New(s, y, remote.New(s), "", nil)
+	y.Start()
 	// mashmellow(method, path, body) resolves to [status, text]
 	js.Global().Set("mashmellow", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		method, path, body := args[0].String(), args[1].String(), args[2].String()

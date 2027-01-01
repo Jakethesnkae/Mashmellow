@@ -48,7 +48,7 @@ type NewKey struct {
 }
 
 // AddKey generates a key, or imports one when Private is set.
-func (m *Manager) AddKey(id *crypt.Ident, vault string, in NewKey) error {
+func (m *Manager) AddKey(vault string, in NewKey) error {
 	if strings.TrimSpace(in.Name) == "" {
 		return fault.New(400, "Give the key a name.")
 	}
@@ -105,7 +105,7 @@ func (m *Manager) AddKey(id *crypt.Ident, vault string, in NewKey) error {
 			return err
 		}
 	}
-	return m.Store.Edit(id, vault, wire.Edit, func(items store.Items) error {
+	return m.Store.Edit(vault, wire.Edit, func(items store.Items) error {
 		items[item.ID] = item
 		return nil
 	})

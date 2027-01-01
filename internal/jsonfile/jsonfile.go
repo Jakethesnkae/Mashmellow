@@ -15,6 +15,7 @@ type File[T any] struct {
 	mu   sync.Mutex
 	path string
 	v    T
+	seen os.FileInfo // the file as v was read from or written to it
 }
 
 // Open reads the file, or starts from first. An empty path keeps it in memory.
@@ -26,23 +27,44 @@ func Open[T any](path string, first T) (*File[T], error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(path)
+	return f, f.reload()
+}
+
+// reload picks up what another program, or a restored backup, put in the file,
+// so that the next save does not undo it.
+func (f *File[T]) reload() error {
+	if f.path == "" {
+		return nil
+	}
+	now, err := os.Stat(f.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return f, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := json.Unmarshal(b, &f.v); err != nil {
-		return nil, fmt.Errorf("%s is damaged: %w", path, err)
+	if f.seen != nil && f.seen.ModTime().Equal(now.ModTime()) && f.seen.Size() == now.Size() {
+		return nil
 	}
-	return f, nil
+	b, err := os.ReadFile(f.path)
+	if err != nil {
+		return err
+	}
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
+		return fmt.Errorf("%s is damaged: %w", f.path, err)
+	}
+	f.v, f.seen = v, now
+	return nil
 }
 
 // Read calls fn with the current value, which fn must not change or keep.
 func (f *File[T]) Read(fn func(*T) error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.reload(); err != nil {
+		return err
+	}
 	return fn(&f.v)
 }
 
@@ -50,6 +72,9 @@ func (f *File[T]) Read(fn func(*T) error) error {
 func (f *File[T]) Change(fn func(*T) error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.reload(); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(f.v)
 	if err != nil {
 		return err
@@ -65,15 +90,19 @@ func (f *File[T]) Change(fn func(*T) error) error {
 		if raw, err = json.Marshal(next); err != nil {
 			return err
 		}
-		if err := write(f.path, raw); err != nil {
+		if err := Write(f.path, raw); err != nil {
 			return fmt.Errorf("could not save: %w", err)
+		}
+		if f.seen, err = os.Stat(f.path); err != nil {
+			return err
 		}
 	}
 	f.v = next
 	return nil
 }
 
-func write(path string, b []byte) error {
+// Write replaces a file so that a crash leaves the old or the new one, never half.
+func Write(path string, b []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {

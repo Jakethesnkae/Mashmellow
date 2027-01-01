@@ -64,7 +64,11 @@ func addVault(d *data, id *crypt.Ident, name string) error {
 	return write(v, key, contents{Name: name, Items: Items{}})
 }
 
-func unlock(d *data, id *crypt.Ident, vid, need string) (*vault, []byte, error) {
+func (s *Store) unlock(d *data, vid, need string) (*vault, []byte, error) {
+	id, err := s.ident(d)
+	if err != nil {
+		return nil, nil, err
+	}
 	v := d.Vaults[vid]
 	if v == nil {
 		return nil, nil, fault.New(404, "That vault is gone or is no longer shared with you.")
@@ -78,9 +82,9 @@ func unlock(d *data, id *crypt.Ident, vid, need string) (*vault, []byte, error) 
 }
 
 // View returns a vault's items with their secrets, for use on this device.
-func (s *Store) View(id *crypt.Ident, vid, need string) (out Items, err error) {
+func (s *Store) View(vid, need string) (out Items, err error) {
 	err = s.file.Read(func(d *data) error {
-		v, key, err := unlock(d, id, vid, need)
+		v, key, err := s.unlock(d, vid, need)
 		if err != nil {
 			return err
 		}
@@ -102,9 +106,9 @@ func live(all Items) Items {
 }
 
 // Edit changes items. Whatever fn changes or removes is stamped for syncing.
-func (s *Store) Edit(id *crypt.Ident, vid, need string, fn func(Items) error) error {
+func (s *Store) Edit(vid, need string, fn func(Items) error) error {
 	err := s.file.Change(func(d *data) error {
-		v, key, err := unlock(d, id, vid, need)
+		v, key, err := s.unlock(d, vid, need)
 		if err != nil {
 			return err
 		}
@@ -164,8 +168,14 @@ func newer(a, b Item) bool {
 	return string(x) > string(y)
 }
 
-func (s *Store) AddVault(id *crypt.Ident, name string) error {
-	err := s.file.Change(func(d *data) error { return addVault(d, id, name) })
+func (s *Store) AddVault(name string) error {
+	err := s.file.Change(func(d *data) error {
+		id, err := s.ident(d)
+		if err != nil {
+			return err
+		}
+		return addVault(d, id, name)
+	})
 	if err == nil {
 		s.Changed()
 	}
@@ -179,9 +189,9 @@ func (s *Store) DropVault(vid string) error {
 }
 
 // SealFor seals a vault's key to another person.
-func (s *Store) SealFor(id *crypt.Ident, vid string, pub []byte) (sealed []byte, err error) {
+func (s *Store) SealFor(vid string, pub []byte) (sealed []byte, err error) {
 	err = s.file.Read(func(d *data) error {
-		_, key, err := unlock(d, id, vid, wire.Owner)
+		_, key, err := s.unlock(d, vid, wire.Owner)
 		if err == nil {
 			sealed, err = crypt.SealTo(pub, key)
 		}
@@ -211,7 +221,7 @@ func (s *Store) Have() map[string]int64 {
 }
 
 // Receive merges what the server sent and returns the vaults this person lost.
-func (s *Store) Receive(id *crypt.Ident, n wire.News) (lost []string, err error) {
+func (s *Store) Receive(n wire.News) (lost []string, err error) {
 	here := map[string]bool{}
 	for _, i := range n.IDs {
 		here[i] = true
@@ -227,6 +237,10 @@ func (s *Store) Receive(id *crypt.Ident, n wire.News) (lost []string, err error)
 		return nil, nil // most syncs, and worth no disk write
 	}
 	return lost, s.file.Change(func(d *data) error {
+		id, err := s.ident(d)
+		if err != nil {
+			return err
+		}
 		lost = nil
 		for k, v := range d.Vaults {
 			if v.Rev != 0 && !here[k] {
@@ -307,11 +321,11 @@ type VaultView struct {
 }
 
 // Listing is what the interface gets: secrets are replaced by a has_ flag.
-func (s *Store) Listing(id *crypt.Ident) ([]VaultView, error) {
+func (s *Store) Listing() ([]VaultView, error) {
 	out := []VaultView{}
 	err := s.file.Read(func(d *data) error {
 		for vid, v := range d.Vaults {
-			_, key, err := unlock(d, id, vid, wire.View)
+			_, key, err := s.unlock(d, vid, wire.View)
 			if err != nil {
 				return err
 			}
@@ -319,7 +333,7 @@ func (s *Store) Listing(id *crypt.Ident) ([]VaultView, error) {
 			if err != nil {
 				return err
 			}
-			w := VaultView{ID: vid, Name: c.Name, Role: v.Members[id.Name].Role, Synced: !v.Dirty, Members: map[string]string{}, Items: []Item{}}
+			w := VaultView{ID: vid, Name: c.Name, Role: v.Members[d.Name].Role, Synced: !v.Dirty, Members: map[string]string{}, Items: []Item{}}
 			for n, m := range v.Members {
 				w.Members[n] = m.Role
 			}

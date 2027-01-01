@@ -3,6 +3,7 @@
 package app
 
 import (
+	"encoding/hex"
 	"errors"
 	"log"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/api"
+	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
 	"github.com/Jakethesnkae/Mashmellow/internal/remote"
@@ -21,7 +23,8 @@ import (
 // port is tried first, so that the window keeps its settings between starts.
 const port = "47615"
 
-// Start returns the address to show, and a function that saves and stops.
+// Start returns the address to show, and a function that saves and stops. The
+// address holds a key that lets only this window in, so it is not for sharing.
 func Start(dir, device string) (url string, stop func(), err error) {
 	s, err := store.Open(dir)
 	if err != nil {
@@ -34,8 +37,8 @@ func Start(dir, device string) (url string, stop func(), err error) {
 		}
 	}
 	m, y := remote.New(s), syncer.New(s, device)
-	addr := l.Addr().String()
-	srv := &http.Server{Handler: onlyHost(addr, api.New(s, y, m, false, web.Files())), ReadHeaderTimeout: 10 * time.Second}
+	addr, key := l.Addr().String(), hex.EncodeToString(crypt.Random(32))
+	srv := &http.Server{Handler: onlyHost(addr, api.New(s, y, m, key, web.Files())), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		for {
 			if l != nil && errors.Is(srv.Serve(l), http.ErrServerClosed) {
@@ -49,7 +52,8 @@ func Start(dir, device string) (url string, stop func(), err error) {
 			}
 		}
 	}()
-	return "http://" + addr, func() {
+	y.Start()
+	return "http://" + addr + "/?key=" + key, func() {
 		y.Stop()
 		m.Shutdown()
 		srv.Close()

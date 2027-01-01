@@ -36,6 +36,7 @@ type Status struct {
 type Syncer struct {
 	Store  *store.Store
 	Device string
+	Brief  bool // for the browser console, whose sign-ins should not pile up
 	// Lost is called with each vault this person can no longer open.
 	Lost func(vault string)
 
@@ -69,7 +70,7 @@ func (y *Syncer) Status() (Status, wire.Me) {
 }
 
 // Start syncs in the background until Stop.
-func (y *Syncer) Start(id *crypt.Ident) {
+func (y *Syncer) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	y.mu.Lock()
 	y.stop()
@@ -78,7 +79,7 @@ func (y *Syncer) Start(id *crypt.Ident) {
 	go func() {
 		wait := every
 		for {
-			if y.Sync(ctx, id) == nil {
+			if y.Sync(ctx) == nil {
 				wait = every
 			} else {
 				wait = min(wait*2, slowest)
@@ -93,11 +94,13 @@ func (y *Syncer) Start(id *crypt.Ident) {
 	}()
 }
 
+// Stop returns once a sync that was under way has ended.
 func (y *Syncer) Stop() {
 	y.mu.Lock()
-	defer y.mu.Unlock()
 	y.stop()
-	y.me = wire.Me{}
+	y.mu.Unlock()
+	y.one.Lock()
+	y.one.Unlock()
 }
 
 func code(err error) int {
@@ -109,19 +112,22 @@ func code(err error) int {
 }
 
 // Sync fetches, merges and sends until both sides agree.
-func (y *Syncer) Sync(ctx context.Context, id *crypt.Ident) error {
+func (y *Syncer) Sync(ctx context.Context) error {
 	y.one.Lock()
 	defer y.one.Unlock()
-	server, token := y.Store.Link(id)
+	server, token := y.Store.Link()
 	var err error
 	next := Status{State: Off}
 	switch {
 	case server == "":
+		y.mu.Lock()
+		y.me, y.status.At = wire.Me{}, 0
+		y.mu.Unlock()
 	case token == "":
 		next = Status{State: SignIn, Msg: "Sign in again to keep syncing."}
 	default:
 		next.State = OK
-		if err = y.round(ctx, id, server, token); err != nil {
+		if err = y.round(ctx, server, token); err != nil {
 			var off offline
 			switch {
 			case ctx.Err() != nil:
@@ -130,8 +136,8 @@ func (y *Syncer) Sync(ctx context.Context, id *crypt.Ident) error {
 				next = Status{State: Offline, Msg: "Your sync server cannot be reached. Changes are kept here and sent later."}
 			case code(err) == 401:
 				next = Status{State: SignIn, Msg: "Sign in again to keep syncing."}
-				if _, now := y.Store.Link(id); now == token { // not when a new sign-in just replaced it
-					y.Store.SetLink(id, server, "")
+				if _, now := y.Store.Link(); now == token { // not when a new sign-in just replaced it
+					y.Store.DropToken()
 				}
 			default:
 				next = Status{State: Failed, Msg: err.Error()}
@@ -148,7 +154,7 @@ func (y *Syncer) Sync(ctx context.Context, id *crypt.Ident) error {
 	return err
 }
 
-func (y *Syncer) round(ctx context.Context, id *crypt.Ident, server, token string) error {
+func (y *Syncer) round(ctx context.Context, server, token string) error {
 	me, err := call[wire.Me](ctx, server, token, "GET", "/me", nil)
 	if err != nil {
 		return err
@@ -161,7 +167,7 @@ func (y *Syncer) round(ctx context.Context, id *crypt.Ident, server, token strin
 		if err != nil {
 			return err
 		}
-		lost, err := y.Store.Receive(id, news)
+		lost, err := y.Store.Receive(news)
 		if err != nil {
 			return err
 		}
@@ -189,29 +195,56 @@ func (y *Syncer) round(ctx context.Context, id *crypt.Ident, server, token strin
 	return errors.New("other devices keep changing the same vault, trying again shortly")
 }
 
-// Login signs in at the server and makes this device ready for that account.
-func (y *Syncer) Login(ctx context.Context, server, name, password, code string) (*crypt.Ident, error) {
+// Login signs in at the server and makes this device part of that account.
+func (y *Syncer) Login(ctx context.Context, server, name, password, code string) error {
 	server, err := Address(server)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if err := y.free(server, name); err != nil {
+		return err
 	}
 	s, err := call[struct{ Salt []byte }](ctx, server, "", "POST", "/salt", wire.Login{Name: name})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	unlock, signIn := crypt.Stretch(password, s.Salt)
-	in, err := call[wire.Session](ctx, server, "", "POST", "/login", wire.Login{Name: name, SignIn: signIn, Code: code, Device: y.Device})
+	in, err := call[wire.Session](ctx, server, "", "POST", "/login", wire.Login{Name: name, SignIn: signIn, Code: code, Device: y.Device, Brief: y.Brief})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	id, err := crypt.Unlock(name, in.Account.Pub, in.Account.Priv, unlock)
 	if err != nil || in.Account.Name != name {
-		return nil, fault.New(502, "The server sent an account that your password does not open.")
+		return fault.New(502, "The server sent an account that your password does not open.")
 	}
-	if err := y.Store.Adopt(in.Account, server); err != nil {
-		return nil, err
+	return y.join(ctx, in.Account, id, server, in.Token, false)
+}
+
+// free checks that this device does not already sync with something else.
+func (y *Syncer) free(server, name string) error {
+	if a, now, _ := y.Store.Account(); now != "" && (now != server || a.Name != name) {
+		return fault.New(409, "This device already syncs with %s. Disconnect it first.", now)
 	}
-	return id, y.Store.SetLink(id, server, in.Token)
+	return nil
+}
+
+func (y *Syncer) join(ctx context.Context, a wire.Account, id *crypt.Ident, server, token string, isNew bool) error {
+	y.one.Lock()
+	gone, err := y.Store.Join(a, id, server, token, isNew)
+	y.one.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, v := range gone {
+		y.Lost(v)
+	}
+	// A short first sync, so the vaults are there when the window redraws.
+	ctx, done := context.WithTimeout(ctx, 10*time.Second)
+	defer done()
+	if y.Sync(ctx) != nil {
+		y.Kick()
+	}
+	return nil
 }
 
 func checkNew(name, password string) error {
@@ -224,89 +257,83 @@ func checkNew(name, password string) error {
 	return nil
 }
 
-// Create makes a new account on this device, and on the server if one is given.
-func (y *Syncer) Create(ctx context.Context, server, invite, name, password string) (*crypt.Ident, error) {
-	if err := checkNew(name, password); err != nil {
-		return nil, err
-	}
-	if a, _ := y.Store.Account(); a != nil {
-		return nil, fault.New(409, "This device is already set up.")
-	}
-	a := wire.Account{Name: name, Salt: crypt.Random(16)}
-	unlock, signIn := crypt.Stretch(password, a.Salt)
-	id, priv, err := crypt.NewIdent(name, unlock)
-	if err != nil {
-		return nil, err
-	}
-	a.Pub, a.Priv = id.Pub[:], priv
-	token := ""
-	if server != "" {
-		if server, token, err = y.register(ctx, server, invite, a, signIn); err != nil {
-			return nil, err
-		}
-	}
-	if err := y.Store.Create(a, id); err != nil {
-		return nil, err
-	}
-	return id, y.Store.SetLink(id, server, token)
-}
-
-func (y *Syncer) register(ctx context.Context, server, invite string, a wire.Account, signIn []byte) (string, string, error) {
+// Register makes a new account on a server for this device.
+func (y *Syncer) Register(ctx context.Context, server, invite, name, password string) error {
 	server, err := Address(server)
-	if err != nil {
-		return "", "", err
-	}
-	out, err := call[wire.Session](ctx, server, "", "POST", "/register", wire.Register{Account: a, SignIn: signIn, Invite: invite, Device: y.Device})
-	return server, out.Token, err
-}
-
-// Connect adds a server to an account that so far lived on this device only.
-func (y *Syncer) Connect(ctx context.Context, id *crypt.Ident, server, invite, password string) error {
-	a, now := y.Store.Account()
-	if now != "" {
-		return fault.New(409, "This device already syncs with %s.", now)
-	}
-	unlock, signIn := crypt.Stretch(password, a.Salt)
-	if _, err := y.Store.Unlock(unlock); err != nil {
-		return fault.New(403, "That password is not right.")
-	}
-	server, token, err := y.register(ctx, server, invite, *a, signIn)
 	if err != nil {
 		return err
 	}
-	defer y.Kick()
-	return y.Store.SetLink(id, server, token)
+	if err := checkNew(name, password); err != nil {
+		return err
+	}
+	if _, now, _ := y.Store.Account(); now != "" {
+		return fault.New(409, "This device already syncs with %s. Disconnect it first.", now)
+	}
+	id, err := crypt.NewIdent(name)
+	if err != nil {
+		return err
+	}
+	salt := crypt.Random(16)
+	unlock, signIn := crypt.Stretch(password, salt)
+	a := wire.Account{Name: name, Salt: salt, Pub: id.Pub[:], Priv: id.Lock(unlock)}
+	out, err := call[wire.Session](ctx, server, "", "POST", "/register", wire.Register{Account: a, SignIn: signIn, Invite: invite, Device: y.Device, Brief: y.Brief})
+	if err != nil {
+		return err
+	}
+	return y.join(ctx, a, id, server, out.Token, true)
+}
+
+// Leave stops syncing and keeps this person's own vaults on the device.
+func (y *Syncer) Leave(ctx context.Context) error {
+	if _, token := y.Store.Link(); token != "" {
+		if err := y.Sync(ctx); err != nil && code(err) != 401 {
+			return fault.New(409, "The server cannot be reached, so changes made here could be lost. Try again when it is back.")
+		}
+		y.Ask(ctx, "DELETE", "/devices/current", nil) // if this fails, the sign-in runs out by itself
+	}
+	y.one.Lock()
+	gone, err := y.Store.Leave()
+	y.one.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, v := range gone {
+		y.Lost(v)
+	}
+	return y.Sync(ctx)
 }
 
 // SetPassword changes the server first, so that the two never disagree for long.
-func (y *Syncer) SetPassword(ctx context.Context, id *crypt.Ident, old, password string) error {
-	if err := checkNew(id.Name, password); err != nil {
+func (y *Syncer) SetPassword(ctx context.Context, old, password string) error {
+	a, _, _ := y.Store.Account()
+	if a == nil {
+		return fault.New(409, "This device has no account.")
+	}
+	if err := checkNew(a.Name, password); err != nil {
 		return err
 	}
-	a, server := y.Store.Account()
-	unlock, signIn := crypt.Stretch(old, a.Salt)
-	if _, err := y.Store.Unlock(unlock); err != nil {
-		return fault.New(403, "Your current password is not right.")
+	id, err := y.Store.Ident()
+	if err != nil {
+		return err
 	}
+	_, signIn := crypt.Stretch(old, a.Salt)
 	salt := crypt.Random(16)
 	unlock, next := crypt.Stretch(password, salt)
 	priv := id.Lock(unlock)
-	if server != "" {
-		if err := y.Ask(ctx, id, "POST", "/password", wire.NewPassword{Old: signIn, Salt: salt, SignIn: next, Priv: priv}); err != nil {
-			return err
-		}
+	if err := y.Ask(ctx, "POST", "/password", wire.NewPassword{Old: signIn, Salt: salt, SignIn: next, Priv: priv}); err != nil {
+		return err
 	}
 	return y.Store.SetPassword(salt, priv)
 }
 
 // Ask sends one request to the server as this person, then syncs.
-func (y *Syncer) Ask(ctx context.Context, id *crypt.Ident, method, path string, in any) error {
-	_, err := Get[struct{}](ctx, y, id, method, path, in)
+func (y *Syncer) Ask(ctx context.Context, method, path string, in any) error {
+	_, err := Get[struct{}](ctx, y, method, path, in)
 	return err
 }
 
-func Get[T any](ctx context.Context, y *Syncer, id *crypt.Ident, method, path string, in any) (out T, err error) {
-	server, token := y.Store.Link(id)
+func Get[T any](ctx context.Context, y *Syncer, method, path string, in any) (out T, err error) {
+	server, token := y.Store.Link()
 	if server == "" {
 		return out, fault.New(409, "Connect this device to a sync server first.")
 	}
@@ -314,17 +341,17 @@ func Get[T any](ctx context.Context, y *Syncer, id *crypt.Ident, method, path st
 		return out, fault.New(409, "Sign in to your sync server again first.")
 	}
 	out, err = call[T](ctx, server, token, method, path, in)
-	y.Sync(ctx, id) // the interface shows the result right away
+	y.Sync(ctx) // the interface shows the result right away
 	return out, err
 }
 
 // SetMember shares a vault, or changes someone's role in it.
-func (y *Syncer) SetMember(ctx context.Context, id *crypt.Ident, vault, name, role string) error {
-	if server, _ := y.Store.Link(id); server == "" {
+func (y *Syncer) SetMember(ctx context.Context, vault, name, role string) error {
+	if server, _ := y.Store.Link(); server == "" {
 		return fault.New(409, "Connect this device to a sync server to share vaults.")
 	}
 	if !y.Store.Synced(vault) {
-		if err := y.Sync(ctx, id); err != nil {
+		if err := y.Sync(ctx); err != nil {
 			return err
 		}
 	}
@@ -333,24 +360,24 @@ func (y *Syncer) SetMember(ctx context.Context, id *crypt.Ident, vault, name, ro
 	if !ok {
 		return fault.New(404, "There is no one called %s on this server.", name)
 	}
-	sealed, err := y.Store.SealFor(id, vault, pub)
+	sealed, err := y.Store.SealFor(vault, pub)
 	if err != nil {
 		return err
 	}
-	return y.Ask(ctx, id, "PUT", "/vaults/"+url.PathEscape(vault)+"/members/"+url.PathEscape(name), wire.Member{Role: role, Key: sealed})
+	return y.Ask(ctx, "PUT", "/vaults/"+url.PathEscape(vault)+"/members/"+url.PathEscape(name), wire.Member{Role: role, Key: sealed})
 }
 
-func (y *Syncer) DropMember(ctx context.Context, id *crypt.Ident, vault, name string) error {
-	return y.Ask(ctx, id, "DELETE", "/vaults/"+url.PathEscape(vault)+"/members/"+url.PathEscape(name), nil)
+func (y *Syncer) DropMember(ctx context.Context, vault, name string) error {
+	return y.Ask(ctx, "DELETE", "/vaults/"+url.PathEscape(vault)+"/members/"+url.PathEscape(name), nil)
 }
 
-func (y *Syncer) DropVault(ctx context.Context, id *crypt.Ident, vault string) error {
-	items, err := y.Store.View(id, vault, wire.Owner)
+func (y *Syncer) DropVault(ctx context.Context, vault string) error {
+	items, err := y.Store.View(vault, wire.Owner)
 	if err != nil || items == nil {
 		return err
 	}
 	if y.Store.Synced(vault) {
-		if err := y.Ask(ctx, id, "DELETE", "/vaults/"+url.PathEscape(vault), nil); err != nil {
+		if err := y.Ask(ctx, "DELETE", "/vaults/"+url.PathEscape(vault), nil); err != nil {
 			return err
 		}
 	}

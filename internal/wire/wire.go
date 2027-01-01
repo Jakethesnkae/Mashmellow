@@ -54,6 +54,7 @@ type Register struct {
 	SignIn  []byte  `json:"signIn"`
 	Invite  string  `json:"invite"`
 	Device  string  `json:"device"`
+	Brief   bool    `json:"brief,omitempty"`
 }
 
 type Login struct {
@@ -61,6 +62,7 @@ type Login struct {
 	SignIn []byte `json:"signIn"`
 	Code   string `json:"code"`
 	Device string `json:"device"`
+	Brief  bool   `json:"brief,omitempty"` // a browser page, which does not stay signed in
 }
 
 type Session struct {

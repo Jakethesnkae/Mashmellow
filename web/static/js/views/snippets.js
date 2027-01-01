@@ -1,10 +1,10 @@
-import { S, all, call, canEdit, newId, vaultPath } from '../api.js';
+import { S, all, call, canEdit, editable, newId, vaultPath } from '../api.js';
 import { h, button, chip, ask, sure } from '../dom.js';
 import { refresh } from '../app.js';
 
 async function edit(s) {
   const ok = await ask({
-    title: s ? 'Edit snippet' : 'New snippet', fields: [{ name: 'name', label: 'Name', value: s?.data.name }, { name: 'code', label: 'Script', type: 'area', value: s?.data.code }, !s && { name: 'vault', label: 'Save in', options: S.vaults.filter(canEdit).map((v) => [v.id, v.name]) }].filter(Boolean),
+    title: s ? 'Edit snippet' : 'New snippet', fields: [{ name: 'name', label: 'Name', value: s?.data.name }, { name: 'code', label: 'Script', type: 'area', value: s?.data.code }, !s && { name: 'vault', label: 'Save in', options: editable().map((v) => [v.id, v.name]) }].filter(Boolean),
     save: (f) => call('PUT', `${vaultPath(s?.vault ?? f.vault)}/items/${s?.id ?? newId()}`, { kind: 'snippet', data: f }),
   });
   if (ok) await refresh();

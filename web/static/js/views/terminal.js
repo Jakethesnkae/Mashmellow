@@ -38,13 +38,15 @@ function attach(id) {
     ws.binaryType = 'arraybuffer';
     let first = true;
     ws.onopen = () => { o.tries = 0; note.hidden = true; size(); };
+    // the host waits while the window is still drawing
+    const drawn = (n) => ws.readyState === 1 && ws.send(JSON.stringify({ drawn: n }));
     ws.onmessage = (m) => {
       const b = new Uint8Array(m.data);
-      if (!first) return term.write(b);
+      if (!first) return term.write(b, () => drawn(b.length));
       first = false;
       o.live = false;
       term.reset();
-      term.write(b, () => (o.live = true));
+      term.write(b, () => { o.live = true; drawn(b.length); });
     };
     ws.onclose = async (e) => {
       if (o.dead) return;
@@ -103,7 +105,7 @@ export function terminal(id) {
   ctrlKey = h('button', { type: 'button', 'aria-pressed': String(ctrl), onpointerdown: (e) => e.preventDefault(), onclick: () => { setCtrl(!ctrl); target().term.focus(); } }, 'ctrl');
 
   const side = panel && h('aside', { class: 'panel', 'aria-label': panel }, h('header', {}, h('h2', {}, panel), button('Close', () => { panel = ''; redraw(); })), h('div', { class: 'in' },
-    panel === 'Snippets' ? all('snippet').map((s) => h('button', { class: 'card', onclick: () => { for (const x of everywhere ? shown : [target()]) x.send(s.data.code.replace(/\n+$/, '').replaceAll('\n', '\r') + '\r'); target().term.focus(); } }, h('strong', {}, s.data.name), h('div', { class: 'mono soft' }, s.data.code))).concat(all('snippet').length ? [] : h('p', { class: 'soft' }, 'No snippets saved yet.'))
+    panel === 'Snippets' ? all('snippet').map((s) => h('button', { class: 'card', onclick: () => { for (const x of everywhere ? shown : [target()]) x.send((s.data.code ?? '').replace(/\n+$/, '').replaceAll('\n', '\r') + '\r'); target().term.focus(); } }, h('strong', {}, s.data.name), h('div', { class: 'mono soft' }, s.data.code ?? ''))).concat(all('snippet').length ? [] : h('p', { class: 'soft' }, 'No snippets saved yet.'))
       : [Object.keys(themes).map((n) => h('button', { class: 'card row' + (look.theme === n ? ' on' : ''), onclick: () => { look.theme = n; restyle(); redraw(); } }, h('span', { class: 'ico', style: `background:${themes[n].background};border:2px solid ${themes[n].cursor}` }), n)),
         h('label', { class: 'field' }, 'Text size', h('input', { type: 'range', min: 10, max: 24, value: look.size, oninput: (e) => { look.size = Number(e.target.value); restyle(); } }))]));
 

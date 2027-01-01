@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return !r.getUrl().toString().startsWith(url + "/"); // nothing else opens in here
+                return !Uri.parse(url).getAuthority().equals(r.getUrl().getAuthority()); // nothing else opens in here
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -92,7 +92,7 @@ public class MainActivity extends Activity {
                     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, URLUtil.guessFileName(from, disposition, type)), SAVE);
         });
         root.addView(web);
-        web.loadUrl(url + "/");
+        web.loadUrl(url);
     }
 
     @Override

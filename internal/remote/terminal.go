@@ -3,6 +3,8 @@ package remote
 import (
 	"io"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +17,10 @@ import (
 	"github.com/Jakethesnkae/Mashmellow/internal/wire"
 )
 
-const scrollback = 256 * 1024
+const (
+	scrollback = 256 * 1024
+	patience   = 15 * time.Second // for a window that stopped reading
+)
 
 // Terminal keeps running while nothing shows it, so closing a window or
 // switching apps does not end it.
@@ -28,10 +33,18 @@ type Terminal struct {
 	close  func()
 	rec    *recorder
 
-	mu    sync.Mutex
-	buf   []byte
-	subs  map[chan []byte]struct{}
-	ended bool
+	writing sync.Mutex // keeps output in order, held while viewers catch up
+	mu      sync.Mutex
+	buf     []byte
+	subs    map[*Viewer]struct{}
+	ended   bool
+}
+
+// Viewer is one window on a terminal. Next closes when the terminal ends or
+// this window has stopped reading.
+type Viewer struct {
+	Next chan []byte
+	gone chan struct{}
 }
 
 type TerminalView struct {
@@ -46,22 +59,22 @@ func (t *Terminal) Input(b []byte) error  { _, err := t.in.Write(b); return err 
 func (t *Terminal) Resize(cols, rows int) { t.resize(clamp(cols), clamp(rows)) }
 func clamp(n int) int                     { return max(2, min(n, 1000)) }
 
-// Attach returns what is on screen so far and a stream of what follows. The
-// channel closes when the terminal ends or this reader falls too far behind.
-func (t *Terminal) Attach() (past []byte, next chan []byte, detach func()) {
+// Attach returns what is on screen so far and a view of what follows.
+func (t *Terminal) Attach() (past []byte, v *Viewer, detach func()) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	next = make(chan []byte, 256)
+	v = &Viewer{make(chan []byte, 64), make(chan struct{})}
 	if t.ended {
-		close(next)
+		close(v.Next)
 	} else {
-		t.subs[next] = struct{}{}
+		t.subs[v] = struct{}{}
 	}
-	return append([]byte(nil), t.buf...), next, func() {
+	return append([]byte(nil), t.buf...), v, sync.OnceFunc(func() {
+		close(v.gone)
 		t.mu.Lock()
-		delete(t.subs, next)
+		delete(t.subs, v)
 		t.mu.Unlock()
-	}
+	})
 }
 
 func (t *Terminal) Ended() bool {
@@ -70,28 +83,43 @@ func (t *Terminal) Ended() bool {
 	return t.ended
 }
 
+// Write waits for slow windows, which makes the host wait too. So endless
+// output neither fills the memory nor delays Ctrl+C.
 func (t *Terminal) Write(p []byte) (int, error) {
+	t.writing.Lock()
+	defer t.writing.Unlock()
 	b := append([]byte(nil), p...)
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.buf = append(t.buf, b...)
 	if n := len(t.buf) - scrollback; n > 0 {
 		t.buf = append([]byte(nil), t.buf[n:]...)
 	}
-	for ch := range t.subs {
-		select {
-		case ch <- b:
-		default:
-			delete(t.subs, ch)
-			close(ch)
-		}
-	}
 	t.rec.write(b)
+	viewers := slices.Collect(maps.Keys(t.subs))
+	t.mu.Unlock()
+	for _, v := range viewers {
+		select {
+		case v.Next <- b:
+			continue
+		default:
+		}
+		stuck := time.NewTimer(patience)
+		select {
+		case v.Next <- b:
+		case <-v.gone:
+		case <-stuck.C:
+			t.mu.Lock()
+			delete(t.subs, v)
+			t.mu.Unlock()
+			close(v.Next)
+		}
+		stuck.Stop()
+	}
 	return len(p), nil
 }
 
-func (m *Manager) OpenTerminal(id *crypt.Ident, vault, host string, cols, rows int) (string, error) {
-	items, err := m.Store.View(id, vault, wire.View)
+func (m *Manager) OpenTerminal(vault, host string, cols, rows int) (string, error) {
+	items, err := m.Store.View(vault, wire.View)
 	if err != nil {
 		return "", err
 	}
@@ -99,17 +127,17 @@ func (m *Manager) OpenTerminal(id *crypt.Ident, vault, host string, cols, rows i
 	if h.Kind != "host" {
 		return "", fault.New(404, "That host no longer exists.")
 	}
-	t := &Terminal{ID: crypt.NewID(), Vault: vault, Host: host, Name: h.Data["name"], Started: time.Now(), subs: map[chan []byte]struct{}{}}
+	t := &Terminal{ID: crypt.NewID(), Vault: vault, Host: host, Name: h.Data["name"], Started: time.Now(), subs: map[*Viewer]struct{}{}}
 	if h.Data["record"] == "1" {
-		if t.rec, err = newRecorder(m.Store.RecordingPath(t.ID), t.ID, id.LocalKey()); err != nil {
+		if t.rec, err = newRecorder(m.Store.RecordingPath(t.ID), t.ID, m.Store.Key()); err != nil {
 			return "", err
 		}
 	}
 	var wait func()
 	if h.Data["proto"] == "telnet" {
-		wait, err = m.startTelnet(id, t, items, h, clamp(cols), clamp(rows))
+		wait, err = m.startTelnet(t, items, h, clamp(cols), clamp(rows))
 	} else {
-		wait, err = m.startShell(id, t, items, h, clamp(cols), clamp(rows))
+		wait, err = m.startShell(t, items, h, clamp(cols), clamp(rows))
 	}
 	if err != nil {
 		t.rec.discard()
@@ -122,13 +150,13 @@ func (m *Manager) OpenTerminal(id *crypt.Ident, vault, host string, cols, rows i
 		wait()
 		t.mu.Lock()
 		t.ended = true
-		for ch := range t.subs {
-			close(ch)
+		for v := range t.subs {
+			close(v.Next)
 		}
 		t.subs = nil
 		t.mu.Unlock()
 		t.rec.finish()
-		m.log(id, t)
+		m.log(t)
 		m.mu.Lock()
 		delete(m.terms, t.ID)
 		m.mu.Unlock()
@@ -136,8 +164,8 @@ func (m *Manager) OpenTerminal(id *crypt.Ident, vault, host string, cols, rows i
 	return t.ID, nil
 }
 
-func (m *Manager) startShell(id *crypt.Ident, t *Terminal, items store.Items, h store.Item, cols, rows int) (func(), error) {
-	c, err := m.Connect(id, t.Vault, t.Host, "")
+func (m *Manager) startShell(t *Terminal, items store.Items, h store.Item, cols, rows int) (func(), error) {
+	c, err := m.Connect(t.Vault, t.Host, "")
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +204,8 @@ func (m *Manager) startShell(id *crypt.Ident, t *Terminal, items store.Items, h 
 	return func() { s.Wait(); s.Close(); release() }, nil
 }
 
-func (m *Manager) log(id *crypt.Ident, t *Terminal) {
-	err := m.Store.EditLocal(id, func(items store.Items) error {
+func (m *Manager) log(t *Terminal) {
+	err := m.Store.EditLocal(func(items store.Items) error {
 		d := map[string]string{"name": t.Name, "started": t.Started.UTC().Format(time.RFC3339), "ended": time.Now().UTC().Format(time.RFC3339)}
 		if t.rec != nil {
 			d["recording"] = "1"
