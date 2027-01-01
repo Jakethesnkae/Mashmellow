@@ -39,9 +39,14 @@ Back up the `/data` volume, or use **Sync → Server backup**.
 Every push builds all of them: open the latest run under **Actions** and
 download from **Artifacts**. Pushing a tag such as `v0.1.0` makes a release.
 
-They are not signed yet, so Windows and Mac warn about an unknown developer, and
-the iPhone file has to be signed with your own Apple account (for example with
-AltStore) before it installs.
+### Signing
+
+- **Android**: run `apps/android/new-key.sh` once on your own computer. Until
+  then every build has a throwaway key, and Android refuses to install one build
+  over another.
+- **Windows and Mac**: not signed yet, so both warn about an unknown developer.
+- **iPhone**: the file has to be signed with your own Apple account, for example
+  with AltStore, before it installs.
 
 ## Security
 

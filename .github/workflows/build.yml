@@ -15,6 +15,10 @@ jobs:
         with: { go-version: stable }
       - run: go mod verify
       - run: make test
+      - name: No known vulnerabilities in what is shipped
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          cd apps/desktop && npm ci --ignore-scripts && npm audit
 
   server:
     runs-on: ubuntu-latest
@@ -85,15 +89,35 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.13" }
       - run: ./apps/build-mobile.sh android
+      - name: Get the signing key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          key="$RUNNER_TEMP/key.jks"
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            printf %s "$ANDROID_KEYSTORE" | base64 -d > "$key"
+            pass="$ANDROID_KEYSTORE_PASSWORD"
+          else
+            echo "::warning::No signing key yet, so this build cannot update an installed app. Run apps/android/new-key.sh once."
+            ./apps/android/new-key.sh "$key" local
+            pass=$(cat "$key.password")
+          fi
+          echo "::add-mask::$pass"
+          echo "KEYSTORE_PASSWORD=$pass" >> "$GITHUB_ENV"
+          echo "KEYSTORE_FILE=$key" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - working-directory: apps/android
-        run: gradle --no-daemon assembleDebug lintDebug
-      - run: mv apps/android/app/build/outputs/apk/debug/app-debug.apk Mashmellow-android.apk
+        run: gradle --no-daemon assembleRelease lintRelease
+      - run: |
+          mv apps/android/app/build/outputs/apk/release/app-release.apk Mashmellow-android.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Mashmellow-android.apk
       - name: Let the emulator use the machine's own processor
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: The app must start, and keep running in the background
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0, pinned because it is not from GitHub
         with:
           api-level: 34
           arch: x86_64
