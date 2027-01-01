@@ -88,7 +88,7 @@ apps/                   desktop, Android and iPhone shells
 
 ## Work on it
 
-Needs Go 1.25 or newer. `make` builds the server and the engine into `bin/`,
+Needs Go 1.26 or newer. `make` builds the server and the engine into `bin/`,
 `make test` runs the tests. Running `bin/mashmellow` prints an address to open.
 For the desktop window: `make app && cd apps/desktop && npm ci && npm start`.
 For the phones: `apps/build-mobile.sh android` or `ios`, then open `apps/android`
