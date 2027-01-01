@@ -19,7 +19,7 @@ sums() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a
 commit=$(git rev-parse HEAD)
 run=$(gh run list --workflow build.yml --commit "$commit" --json databaseId -q '.[0].databaseId')
 [ -n "$run" ] || stop "GitHub has not built $commit. Push it first."
-gh run watch "$run" --exit-status >/dev/null || stop "That build failed, so there is nothing to release."
+gh run watch "$run" --exit-status >/dev/null || stop "That build failed or was cancelled. Try it again with: gh run rerun $run --failed"
 git log -1 --format='%h %an, %ad%n    %s'
 printf 'Sign and publish this commit as %s, with %s? Type the version again: ' "$tag" "$*"
 read -r answer
