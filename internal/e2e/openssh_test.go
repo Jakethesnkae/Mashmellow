@@ -139,7 +139,7 @@ func TestRealOpenSSH(t *testing.T) {
 			t.Errorf("the terminal lacks %q: %s", want, got)
 		}
 	}
-	if _, err := exec.LookPath("ssh-add"); err == nil && !regexp.MustCompile(`(?m)^1\r?$`).MatchString(got) {
+	if _, err := exec.LookPath("ssh-add"); err == nil && !regexp.MustCompile(`(?m)^ *1\r?$`).MatchString(got) {
 		t.Errorf("the key was not forwarded: %s", got)
 	}
 	typed("head -c 20000000 /dev/zero | tr '\\0' x; echo; echo al''l\n")
