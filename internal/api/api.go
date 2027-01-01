@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"io/fs"
 	"net/http"
+	"runtime"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
@@ -42,7 +43,8 @@ func New(s *store.Store, y *syncer.Syncer, m *remote.Manager, key string, web fs
 		pages := http.FileServerFS(web)
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			if given := r.URL.Query().Get("key"); given != "" && a.isKey(given) {
-				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+				// Browsers count this device's own address as secure, apart from the iPhone's.
+				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: key, Path: "/", HttpOnly: true, Secure: runtime.GOOS != "ios", SameSite: http.SameSiteStrictMode})
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
 			}

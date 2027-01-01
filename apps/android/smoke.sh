@@ -10,7 +10,11 @@ adb forward tcp:47615 tcp:47615
 answers() { curl -fs --max-time 5 http://127.0.0.1:47615/api/state | grep '"ssh":true'; }
 for i in $(seq 30); do answers && break; sleep 1; done
 answers
-sleep 5
+for i in $(seq 20); do # the page is let in only if the web view accepted the cookie
+	adb shell uiautomator dump /sdcard/page.xml >/dev/null 2>&1 && adb shell cat /sdcard/page.xml | grep -q 'New host' && shown=1 && break
+	sleep 2
+done
+[ "${shown:-}" ] || { adb shell cat /sdcard/page.xml; echo "the page does not show the hosts"; exit 1; }
 adb exec-out screencap -p > "${2:-screen.png}"
 adb shell input keyevent HOME
 sleep 30

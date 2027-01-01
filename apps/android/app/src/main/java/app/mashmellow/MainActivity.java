@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowInsets;
-import android.webkit.CookieManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -29,7 +28,7 @@ public class MainActivity extends Activity {
     private static final int PICK = 1, SAVE = 2;
     private WebView web;
     private ValueCallback<Uri[]> picking;
-    private String saving;
+    private String saving, cookie;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -57,6 +56,7 @@ public class MainActivity extends Activity {
             root.addView(t);
             return;
         }
+        cookie = "mashmellow=" + Uri.parse(url).getQueryParameter("key"); // for downloads, which the web view hands over
         startForegroundService(new Intent(this, EngineService.class));
 
         web = new WebView(this);
@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
         String said = "Saved.";
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(from).openConnection();
-            c.setRequestProperty("Cookie", CookieManager.getInstance().getCookie(from));
+            c.setRequestProperty("Cookie", cookie);
             try (InputStream in = c.getInputStream(); OutputStream out = getContentResolver().openOutputStream(to)) {
                 byte[] b = new byte[65536];
                 for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);

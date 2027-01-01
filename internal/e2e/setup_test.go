@@ -7,8 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,6 +68,13 @@ type device struct {
 	m    *remote.Manager
 }
 
+// windowJar sends Secure cookies to this device's own address, as browsers do
+// and Go's own jar does not.
+type windowJar struct{ cookies []*http.Cookie }
+
+func (j *windowJar) SetCookies(_ *url.URL, c []*http.Cookie) { j.cookies = append(j.cookies, c...) }
+func (j *windowJar) Cookies(*url.URL) []*http.Cookie         { return j.cookies }
+
 func newDevice(t *testing.T, dir string) *device {
 	t.Helper()
 	s, err := store.Open(dir)
@@ -77,14 +84,16 @@ func newDevice(t *testing.T, dir string) *device {
 	m, y := remote.New(s), syncer.New(s, "test device")
 	h := httptest.NewServer(api.New(s, y, m, "window", fstest.MapFS{"index.html": {Data: []byte("hi")}}))
 	t.Cleanup(func() { y.Stop(); m.Shutdown(); h.Close() })
-	jar, _ := cookiejar.New(nil)
-	d := &device{t, dir, h.URL, &http.Client{Jar: jar}, m}
+	d := &device{t, dir, h.URL, &http.Client{Jar: &windowJar{}}, m}
 	if s := d.state(); s["closed"] != true || has(s, "vaults") {
 		t.Fatalf("another program on the device gets in: %v", s)
 	}
 	d.call("GET", "/?key=wrong", nil, 200)
 	d.call("POST", "/api/vaults", M{"name": "x"}, 401)
 	d.call("GET", "/?key=window", nil, 200)
+	if c := d.http.Jar.Cookies(nil); len(c) != 1 || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("the window's cookie is not locked down: %v", c)
+	}
 	return d
 }
 

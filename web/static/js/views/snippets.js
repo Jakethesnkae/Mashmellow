@@ -15,6 +15,8 @@ function run(s, out) {
   const draw = () => {
     const results = h('div', { class: 'stack' });
     out.replaceChildren(h('section', { class: 'card stack' }, h('h2', {}, 'Run ' + s.data.name + ' on'),
+      h('pre', { class: 'mono scroll' }, s.data.code ?? ''), // someone else may have changed a shared snippet
+
       h('div', { class: 'row' }, hosts.map((x) => chip(x.data.name, picked.has(x.id), () => { picked.has(x.id) ? picked.delete(x.id) : picked.add(x.id); draw(); }))),
       h('div', { class: 'row' }, button(`Run on ${picked.size} ${picked.size === 1 ? 'host' : 'hosts'}`, async () => {
         results.replaceChildren(h('p', { class: 'soft' }, 'Running…'));
