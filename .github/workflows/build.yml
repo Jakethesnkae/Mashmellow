@@ -1,0 +1,111 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: go mod verify
+      - run: make test
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: The container must start and turn healthy
+        run: |
+          for i in $(seq 30); do curl -fs localhost:8080/v1/hello && break; sleep 1; done
+          curl -fs localhost:8080/app.wasm.gz -o /dev/null
+          docker compose exec -T mashmellow /mashmellow-server health
+          docker compose logs | grep "setup code"
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runs-on: ubuntu-latest, os: linux, goos: linux, flag: --linux }
+          - { runs-on: windows-latest, os: win, goos: windows, flag: --win, ext: .exe }
+          - { runs-on: macos-latest, os: mac, goos: darwin, flag: --mac }
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build the engine for both processors
+        shell: bash
+        run: |
+          for pair in x64:amd64 arm64:arm64; do
+            CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${pair#*:} go build -trimpath -ldflags="-s -w" -o apps/desktop/engine/${{ matrix.os }}-${pair%:*}/mashmellow${{ matrix.ext }} ./cmd/mashmellow
+          done
+      - working-directory: apps/desktop
+        run: |
+          npm ci
+          npx electron-builder ${{ matrix.flag }} --x64 --arm64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.deb
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.dmg
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.13" }
+      - run: ./apps/build-mobile.sh android
+      - working-directory: apps/android
+        run: gradle --no-daemon assembleDebug lintDebug
+      - run: mv apps/android/app/build/outputs/apk/debug/app-debug.apk Mashmellow-android.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: Mashmellow-android.apk, if-no-files-found: error }
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: brew install xcodegen
+      - run: ./apps/build-mobile.sh ios
+      - working-directory: apps/ios
+        run: |
+          xcodegen
+          xcodebuild -project Mashmellow.xcodeproj -scheme Mashmellow -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -40
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Mashmellow.app Payload/
+          zip -qr ../../Mashmellow-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: Mashmellow-ios-unsigned.ipa, if-no-files-found: error }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, server, desktop, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

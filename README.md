@@ -1,0 +1,83 @@
+# Mashmellow
+
+A self-hosted SSH client. The apps connect to your hosts directly. Your own
+server keeps them in sync and cannot read what it stores.
+
+| Part | What it does |
+| --- | --- |
+| **Apps** for Windows, Mac, Linux, Android and iPhone | SSH and Telnet terminals, SFTP, port forwarding, snippets, keys. They also work offline and without a server. |
+| **Sync server**, in Docker | Accounts, devices and encrypted vaults. It never connects to your hosts. |
+| **Browser console**, on the sync server | Edit what is synced, share vaults, invite people, sign out devices. No SSH. |
+
+## Run the server
+
+```sh
+git clone https://github.com/Jakethesnkae/Mashmellow
+cd Mashmellow
+docker compose up -d --build
+docker compose logs    # shows your setup code
+```
+
+Open `http://your-server:8080`, or an app, choose **New account** and enter the
+setup code. This first account is the admin and can invite others.
+
+Put the server behind a reverse proxy with https (Caddy, Traefik, nginx) before
+you use it outside your home network. The apps and the browser console refuse
+plain http for public addresses.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `MASHMELLOW_SETUP_CODE` | random, in the log | code for the first account |
+| `MASHMELLOW_ADDR` | `:8080` | address to listen on |
+| `MASHMELLOW_DATA` | `/data` in Docker | folder with the data file |
+
+Back up the `/data` volume, or use **Account and sync → Server backup**.
+
+## Get the apps
+
+Every push builds all of them: open the latest run under **Actions** and
+download from **Artifacts**. Pushing a tag such as `v0.1.0` makes a release.
+
+They are not signed yet, so Windows and Mac warn about an unknown developer, and
+the iPhone file has to be signed with your own Apple account (for example with
+AltStore) before it installs.
+
+## Security
+
+- Your password is stretched with Argon2id on your device. One half unlocks your
+  key and never leaves the device. The other half signs you in.
+- Each vault has its own key, sealed to every member (X25519). Contents are
+  encrypted with AES-256-GCM. Nobody can reset a lost password.
+- The server can see names of people, who shares with whom, and when and how
+  much is synced. It hands out people's public keys, so a hacked server could
+  trick someone into sharing a *new* vault with it. Share through servers you trust.
+- Everyone in a shared vault can read its passwords and keys, whatever their
+  role, because their device needs them. After removing someone, change them.
+- The browser console is only as trustworthy as the server that sends it. The
+  apps do not have that weakness.
+
+## Folders
+
+```
+cmd/mashmellow          the app's engine
+cmd/mashmellow-server   the sync server
+cmd/console             the browser console (WebAssembly)
+internal/crypt          all encryption
+internal/store          what a device keeps, and how edits are merged
+internal/syncer         device side of syncing
+internal/cloud          server side of syncing
+internal/remote         SSH, terminals, SFTP, forwarding, keys
+internal/api            what the interface talks to
+internal/e2e            tests with real servers, devices and connections
+web/static              the interface, shared by everything
+mobile                  entry point for the phone apps
+apps/                   desktop, Android and iPhone shells
+```
+
+## Work on it
+
+Needs Go 1.25 or newer. `make` builds the server and the engine into `bin/`,
+`make test` runs the tests. Running `bin/mashmellow` prints an address to open.
+For the desktop window: `make app && cd apps/desktop && npm ci && npm start`.
+For the phones: `apps/build-mobile.sh android` or `ios`, then open `apps/android`
+in Android Studio, or run `xcodegen` in `apps/ios`.

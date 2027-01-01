@@ -1,0 +1,16 @@
+bin/
+data/
+node_modules/
+dist/
+web/console/app.wasm*
+web/console/wasm_exec.js
+apps/desktop/engine/
+apps/android/app/libs/
+apps/android/**/build/
+apps/android/.gradle/
+apps/ios/Mobile.xcframework/
+apps/ios/*.xcodeproj/
+apps/ios/Info.plist
+apps/ios/build/
+apps/ios/Payload/
+*.bak

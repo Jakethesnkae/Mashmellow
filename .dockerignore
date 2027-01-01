@@ -1,0 +1,5 @@
+.git
+bin
+data
+apps
+**/node_modules
