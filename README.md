@@ -62,8 +62,25 @@ file says which one it is), and never trust a checksum on its own.
 
 ### Make a release
 
-Once: `apps/release-keys.sh`. For each release: `apps/release.sh v0.1.0`. Both
-run on your own computer.
+On your own computer, with [Git](https://git-scm.com) and the
+[GitHub CLI](https://cli.github.com), signed in with `gh auth login`. On Windows,
+type these in Git Bash.
+
+Once, to make the key and publish its public half:
+
+```sh
+sh apps/release-keys.sh
+git add apps/release-signers && git commit -m "Add the release key" && git push
+```
+
+For each release, name the version in `apps/desktop/package.json` and what to
+include (`win`, `mac`, `linux`, `android`, `ios`). It waits for GitHub's build:
+
+```sh
+sh apps/release.sh v0.1.0 win
+```
+
+Android needs Java, `apksigner` and a key of its own: `sh apps/release-keys.sh android`.
 
 ## Security
 

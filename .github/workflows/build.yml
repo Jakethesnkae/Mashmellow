@@ -48,6 +48,9 @@ jobs:
         with: { node-version: 22 }
       - name: Test on this system too
         run: go test ./internal/...
+      - name: The release scripts must work on this system
+        shell: bash
+        run: sh apps/release-test.sh
       - name: Build the engine for both processors
         shell: bash
         run: |
