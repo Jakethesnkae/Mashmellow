@@ -43,6 +43,8 @@ jobs:
         with: { go-version: stable }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Test on this system too
+        run: go test ./internal/...
       - name: Build the engine for both processors
         shell: bash
         run: |
@@ -53,6 +55,15 @@ jobs:
         run: |
           npm ci
           npx electron-builder ${{ matrix.flag }} --x64 --arm64 --publish never
+      - name: The packaged app must start
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          case "${{ matrix.os }}" in
+            linux) xvfb-run -a node smoke.js dist/linux-unpacked/mashmellow-desktop --no-sandbox ;;
+            win) node smoke.js dist/win-unpacked/Mashmellow.exe ;;
+            mac) node smoke.js dist/mac-arm64/Mashmellow.app/Contents/MacOS/Mashmellow ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}
@@ -77,6 +88,16 @@ jobs:
       - working-directory: apps/android
         run: gradle --no-daemon assembleDebug lintDebug
       - run: mv apps/android/app/build/outputs/apk/debug/app-debug.apk Mashmellow-android.apk
+      - name: Let the emulator use the machine's own processor
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: The app must start, and keep running in the background
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: ./apps/android/smoke.sh Mashmellow-android.apk
       - uses: actions/upload-artifact@v4
         with: { name: android, path: Mashmellow-android.apk, if-no-files-found: error }
 
@@ -91,9 +112,19 @@ jobs:
       - working-directory: apps/ios
         run: |
           xcodegen
+          set -o pipefail
           xcodebuild -project Mashmellow.xcodeproj -scheme Mashmellow -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -40
+          xcodebuild -project Mashmellow.xcodeproj -scheme Mashmellow -sdk iphonesimulator -configuration Debug -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
           mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Mashmellow.app Payload/
           zip -qr ../../Mashmellow-ios-unsigned.ipa Payload
+      - name: The app must start in the simulator
+        run: |
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][-1].udid')
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID"
+          xcrun simctl install "$ID" apps/ios/build/Build/Products/Debug-iphonesimulator/Mashmellow.app
+          xcrun simctl launch "$ID" app.mashmellow.ios
+          for i in $(seq 60); do curl -fs http://127.0.0.1:47615/api/state && break; sleep 1; done
+          curl -fs http://127.0.0.1:47615/api/state | grep '"ssh":true'
       - uses: actions/upload-artifact@v4
         with: { name: ios, path: Mashmellow-ios-unsigned.ipa, if-no-files-found: error }
 

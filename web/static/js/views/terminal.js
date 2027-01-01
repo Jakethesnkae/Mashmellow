@@ -1,7 +1,7 @@
 import { Terminal } from '/vendor/xterm.mjs';
 import { FitAddon } from '/vendor/addon-fit.mjs';
 import { S, all, call } from '../api.js';
-import { h, button, chip, sure } from '../dom.js';
+import { h, button, chip, sure, toast } from '../dom.js';
 import { go, refresh } from '../app.js';
 
 const themes = {
@@ -48,7 +48,13 @@ function attach(id) {
     };
     ws.onclose = async (e) => {
       if (o.dead) return;
-      if (e.code === 4000) { drop(o); await refresh(); return; }
+      if (e.code === 4000) { // it ended by itself: the shell exited or the connection was lost
+        const name = S.terminals.find((t) => t.id === id)?.name;
+        drop(o);
+        await refresh();
+        toast('The terminal on ' + name + ' has ended.');
+        return;
+      }
       note.textContent = 'Reconnecting…';
       note.hidden = false;
       if (++o.tries > 2) {
