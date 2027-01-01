@@ -36,17 +36,34 @@ Back up the `/data` volume, or use **Sync → Server backup**.
 
 ## Get the apps
 
-Every push builds all of them: open the latest run under **Actions** and
-download from **Artifacts**. Pushing a tag such as `v0.1.0` makes a release.
+Download them from **Releases** once there is one. Every push also makes test
+builds: open the latest run under **Actions** and look under **Artifacts**. Test
+builds are not signed, and Android will not install one over another.
 
-### Signing
+Windows and Mac warn about an unknown developer, because that needs a paid
+certificate. On an iPhone the file has to be signed with your own Apple account,
+for example with AltStore.
 
-- **Android**: run `apps/android/new-key.sh` once on your own computer. Until
-  then every build has a throwaway key, and Android refuses to install one build
-  over another.
-- **Windows and Mac**: not signed yet, so both warn about an unknown developer.
-- **iPhone**: the file has to be signed with your own Apple account, for example
-  with AltStore, before it installs.
+### Check a download
+
+Releases are signed with a key that is not on GitHub, so a broken-into account
+cannot make a release that passes this check. Get `apps/release-signers` once
+and keep your copy, because the one on GitHub could be swapped. Then, in the
+folder with the download, `SHA256SUMS` and `SHA256SUMS.sig`:
+
+```sh
+ssh-keygen -Y verify -f release-signers -I mashmellow -n mashmellow-release \
+  -s SHA256SUMS.sig < SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Mashmellow does not update itself. If that is ever added, it must do this same
+check with a key built into the app, refuse older versions (the signed `VERSION`
+file says which one it is), and never trust a checksum on its own.
+
+### Make a release
+
+Once: `apps/release-keys.sh`. For each release: `apps/release.sh v0.1.0`. Both
+run on your own computer.
 
 ## Security
 

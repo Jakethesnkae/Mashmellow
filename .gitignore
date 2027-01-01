@@ -15,4 +15,3 @@ apps/ios/build/
 apps/ios/Payload/
 *.bak
 *.jks
-*.jks.password
