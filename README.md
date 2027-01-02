@@ -6,7 +6,7 @@ which cannot read what it stores.
 
 | Part | What it does |
 | --- | --- |
-| **Apps** for Windows, Mac, Linux, Android and iPhone | SSH and Telnet terminals, SFTP, port forwarding, snippets, keys. Nothing else is needed. |
+| **Apps** for Windows, Mac, Linux, Android and iPhone | SSH, Mosh and Telnet terminals, SFTP, port forwarding, snippets, keys. On a computer also its own shell, serial ports and hardware keys. Nothing else is needed. |
 | **Sync server**, in Docker (optional) | Accounts, devices and encrypted vaults. It never connects to your hosts. |
 | **Browser console**, on the sync server (optional) | See which devices are up to date, edit what is synced, share vaults, invite people, sign out devices. No SSH. |
 
@@ -70,7 +70,6 @@ Termius has no export of its own. What can be read:
 
 Delete the exported files afterwards: passwords and keys in them are not
 encrypted. termius-export leaves out jump hosts, so set those again by hand.
-Mashmellow cannot connect through a proxy; the import lists hosts that need one.
 
 ### Check a download
 

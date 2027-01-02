@@ -1,11 +1,12 @@
 import { all, call, reach, hostPath } from '../api.js';
 import { h, button, ask, sure, toast } from '../dom.js';
+import { hasFiles } from './hosts.js';
 
 const size = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(1) + ' GB');
 const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
 
 export function files(start) {
-  const hosts = all('host').filter((x) => x.data.proto !== 'telnet');
+  const hosts = all('host').filter(hasFiles);
   const a = pane(hosts, () => b), b = pane(hosts, () => a);
   if (start) a.open(start);
   return [h('h1', {}, 'Files'), hosts.length ? h('div', { class: 'panes' }, a.el, b.el) : h('p', { class: 'soft' }, 'Add an SSH host first.')];

@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
+	"github.com/Jakethesnkae/Mashmellow/internal/remote"
 )
 
 type size struct{ Cols, Rows int }
@@ -61,6 +62,15 @@ func (a *API) hostRoutes(mux *http.ServeMux) {
 		a.remote.StopForward(r.PathValue("id"))
 		return nil, nil
 	}))
+	mux.HandleFunc("POST /api/terminals", a.auth(func(r *http.Request) (any, error) {
+		in, err := body[size](r)
+		if err != nil {
+			return nil, err
+		}
+		t, err := a.remote.OpenLocal(in.Cols, in.Rows)
+		return map[string]string{"id": t}, err
+	}))
+	mux.HandleFunc("GET /api/serial", a.auth(func(*http.Request) (any, error) { return remote.SerialPorts() }))
 	mux.HandleFunc("DELETE /api/terminals/{id}", a.auth(func(r *http.Request) (any, error) {
 		return nil, a.remote.CloseTerminal(r.PathValue("id"))
 	}))

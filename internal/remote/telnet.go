@@ -74,7 +74,7 @@ func (t telnetInput) Write(p []byte) (int, error) {
 	return len(p), err
 }
 
-func (m *Manager) startTelnet(t *Terminal, items store.Items, h store.Item, _, _ int) (func(), error) {
+func (m *Manager) startTelnet(t *Terminal, items store.Items, h store.Item) (func(), error) {
 	c, release, err := m.dial(t.Vault, items, h, 0)
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-go@v7
         with: { go-version: stable }
       - run: go mod verify
+      - run: sudo apt-get update && sudo apt-get install -y mosh # its server, to test against
       - run: make test
       - name: No known vulnerabilities in what is shipped
         run: |

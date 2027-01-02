@@ -1,4 +1,5 @@
 :root{color-scheme:dark;--bg:#1a1820;--deep:#131118;--side:#1f1c26;--card:#26232d;--raise:#37323f;--line:#4a4454;--ink:#f4f0f7;--soft:#c3bccd;--blue:#7cc6f7;--onblue:#0b2436;--red:#ff9aa8;--mono:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace}
+[hidden]{display:none!important}
 *{box-sizing:border-box;min-width:0}
 html,body,#app{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif}

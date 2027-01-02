@@ -67,7 +67,7 @@ async function store(vault, found) {
   for (const i of have) if (i.kind === 'host') known(i.data, i.id);
   let kept = 0, keyed = 0;
   for (const h of found.hosts) {
-    const data = { name: h.name, addr: h.addr, port: h.port, user: h.user, password: h.password ?? '', group: h.group ?? '', tags: h.tags ?? '', proto: h.proto, agent: h.agent ?? '', key: keyIds.get(h.key) ?? '' };
+    const data = { name: h.name, addr: h.addr, port: h.port, user: h.user, password: h.password ?? '', group: h.group ?? '', tags: h.tags ?? '', proto: h.proto, proxy: h.proxy || '', agent: h.agent ?? '', key: keyIds.get(h.key) ?? '' };
     const old = same('host', (d) => d.name === h.name && d.addr === h.addr && (d.port || '22') === (h.port || '22') && (d.user ?? '') === h.user);
     if (old) {
       kept++;

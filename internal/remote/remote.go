@@ -184,12 +184,12 @@ func (m *Manager) connect(vault, host, password string, hops int) (*conn, error)
 	if err != nil {
 		return nil, err
 	}
-	h := items[host]
+	h := items.Host(host)
 	if h.Kind != "host" {
 		return nil, fault.New(404, "That host no longer exists.")
 	}
-	if h.Data["proto"] == "telnet" {
-		return nil, fault.New(400, "%s uses Telnet, which only has a terminal.", h.Data["name"])
+	if p := h.Data["proto"]; p == "telnet" || p == "serial" {
+		return nil, fault.New(400, "%s does not use SSH, so it only has a terminal.", h.Data["name"])
 	}
 	k := connID{vault, host}
 	m.mu.Lock()
@@ -206,11 +206,17 @@ func (m *Manager) connect(vault, host, password string, hops int) (*conn, error)
 	}
 	nc, release, err := m.dial(vault, items, h, hops)
 	if err != nil {
+		cfg.done()
 		return nil, err
 	}
-	timer := time.AfterFunc(dialTimeout, func() { nc.Close() })
+	limit := dialTimeout
+	if h.Data["key"] == store.SystemAgent {
+		limit = time.Minute // to find the hardware key and touch it
+	}
+	timer := time.AfterFunc(limit, func() { nc.Close() })
 	sc, chans, reqs, err := ssh.NewClientConn(nc, address(h), cfg.ClientConfig)
 	timer.Stop()
+	cfg.done()
 	if err != nil {
 		nc.Close()
 		release()
@@ -282,7 +288,7 @@ func (m *Manager) dial(vault string, items store.Items, h store.Item, hops int) 
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
 	release := func() {}
-	dial := (&net.Dialer{}).DialContext
+	dial := dialer((&net.Dialer{}).DialContext)
 	if via := h.Data["via"]; via != "" {
 		j, err := m.connect(vault, via, "", hops+1)
 		if err != nil {
@@ -290,6 +296,9 @@ func (m *Manager) dial(vault string, items store.Items, h store.Item, hops int) 
 		}
 		release = m.hold(j)
 		dial = j.DialContext
+	}
+	if proxy := h.Data["proxy"]; proxy != "" {
+		dial = throughProxy(dial, proxy)
 	}
 	c, err := dial(ctx, "tcp", address(h))
 	if err != nil {
@@ -302,6 +311,7 @@ func (m *Manager) dial(vault string, items store.Items, h store.Item, hops int) 
 type hostConfig struct {
 	*ssh.ClientConfig
 	hostErr error
+	done    func() // lets go of the agent
 }
 
 func (m *Manager) clientConfig(vault string, items store.Items, h store.Item, password string) (*hostConfig, error) {
@@ -309,8 +319,15 @@ func (m *Manager) clientConfig(vault string, items store.Items, h store.Item, pa
 	if d["user"] == "" {
 		return nil, fault.New(400, "Give %s a username first.", d["name"])
 	}
-	c := &hostConfig{ClientConfig: &ssh.ClientConfig{User: d["user"]}}
-	if k := items[d["key"]]; k.Kind == "key" {
+	c := &hostConfig{ClientConfig: &ssh.ClientConfig{User: d["user"]}, done: func() {}}
+	if d["key"] == store.SystemAgent {
+		a, conn, err := systemAgent()
+		if err != nil {
+			return nil, err
+		}
+		c.done = func() { conn.Close() }
+		c.Auth = append(c.Auth, ssh.PublicKeysCallback(a.Signers))
+	} else if k := items[d["key"]]; k.Kind == "key" {
 		s, err := signer(k)
 		if err != nil {
 			return nil, err
@@ -336,6 +353,7 @@ func (m *Manager) clientConfig(vault string, items store.Items, h store.Item, pa
 	where := trustName(items, h)
 	local, err := m.Store.Local()
 	if err != nil {
+		c.done()
 		return nil, err
 	}
 	var known []ssh.PublicKey
@@ -381,7 +399,7 @@ func (m *Manager) clientConfig(vault string, items store.Items, h store.Item, pa
 // trustName tells hosts with the same private address apart by their jump host.
 func trustName(items store.Items, h store.Item) string {
 	where := address(h)
-	if v := items[h.Data["via"]]; v.Kind == "host" {
+	if v := items.Host(h.Data["via"]); v.Kind == "host" {
 		where += " via " + address(v)
 	}
 	return where
@@ -422,8 +440,20 @@ func (m *Manager) Trust(vault, where, fp string) error {
 	})
 }
 
-// forwardAgent lets the remote host use this host's own key, and no other.
+// forwardAgent lets the remote host use this host's own key, and no other. For
+// keys that stay in the computer's agent, that means all that the agent has.
 func forwardAgent(c *conn, s *ssh.Session, key store.Item) error {
+	if key.Kind == "" {
+		a, conn, err := systemAgent()
+		if err != nil {
+			return err
+		}
+		go func() { c.Wait(); conn.Close() }()
+		if err := agent.ForwardToAgent(c.Client, a); err != nil && !strings.Contains(err.Error(), "already have handler") {
+			return err
+		}
+		return agent.RequestAgentForwarding(s)
+	}
 	raw, err := ssh.ParseRawPrivateKey([]byte(key.Data["private"]))
 	if err != nil {
 		return err

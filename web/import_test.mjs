@@ -18,7 +18,7 @@ test('the whole folder of termius-export gives each host once', () => {
   const r = read({
     'export.json': JSON.stringify({ model_version: 2, hosts: [
       host('My web', 22, { identity_file: 'C:\\out\\keys\\My_key', key: { label: 'My key' }, agent_forward: true, forwards: [{ label: '', type: 'Local', local_port: 5433, target_host: '::1', target_port: 5432 }, { label: 'px', type: 'Dynamic', local_port: 1080 }] }),
-      host('db', 22, { password: 'pw' }), host('other', 23, { proxy: { kind: 'socks5', host: 'px' } })], keys: [{ label: 'My key', file: 'C:\\out\\keys\\My_key', passphrase: 'open' }] }),
+      host('db', 22, { password: 'pw' }), host('other', 23, { proxy: { kind: 'socks5', host: 'px', port: 1080, username: 'a', password: 'b@' } })], keys: [{ label: 'My key', file: 'C:\\out\\keys\\My_key', passphrase: 'open' }] }),
     'hosts.csv': 'Groups,Label,Tags,Hostname,Protocol,Port,Username,Password,IdentityFile,KeyLabel,KeyPassphrase,ProxyType,ProxyHost,ProxyPort\nA/B,My web,"x,y",srv,ssh,22,u,,/out/keys/My_key,My key,open,,,\n',
     sshconfig: '# Generated\n\nHost My-web\n    HostName srv\n    User u\n    IdentityFile "/out/keys/My_key"\n', 'termix-hosts.json': '{"hosts":[]}', known_hosts: 'srv ssh-ed25519 AAAA',
     My_key: key, 'My_key.pub': 'ssh-ed25519 AAAA', 'README.txt': 'These private keys, and so on.\n',
@@ -30,7 +30,8 @@ test('the whole folder of termius-export gives each host once', () => {
   equal(db.key, undefined); // and do not get each other's key
   deepEqual([web.agent, web.group, web.tags, db.password], ['1', 'A/B', 'x,y', 'pw']);
   deepEqual(web.rules, [{ name: 'Local 5433', type: 'local', bind: '5433', target: '[::1]:5432' }, { name: 'px', type: 'dynamic', bind: '1080', target: '' }]);
-  equal(r.problems.length, 1); // the proxy
+  equal(r.hosts[2].proxy, 'socks5://a:b%40@px:1080');
+  deepEqual(r.problems, []);
 });
 
 test('termius-exporter with keys, passphrases and snippets', () => {

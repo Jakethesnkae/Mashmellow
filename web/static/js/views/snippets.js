@@ -1,5 +1,6 @@
 import { S, all, call, canEdit, editable, newId, vaultPath } from '../api.js';
 import { h, button, chip, ask, sure } from '../dom.js';
+import { hasFiles } from './hosts.js';
 import { refresh } from '../app.js';
 
 async function edit(s) {
@@ -11,7 +12,7 @@ async function edit(s) {
 }
 
 function run(s, out) {
-  const hosts = all('host').filter((i) => i.vault === s.vault && i.data.proto !== 'telnet'), picked = new Set();
+  const hosts = all('host').filter((i) => i.vault === s.vault && hasFiles(i)), picked = new Set();
   const draw = () => {
     const results = h('div', { class: 'stack' });
     out.replaceChildren(h('section', { class: 'card stack' }, h('h2', {}, 'Run ' + s.data.name + ' on'),

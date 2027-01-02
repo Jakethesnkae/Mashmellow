@@ -39,7 +39,7 @@ export function parseCsv(text) {
 // The names that Termius's template and the export tools give to each column.
 const columns = {
   name: ['label', 'name'], addr: ['hostname/ip', 'hostname', 'host', 'address', 'ip'], port: ['port'], user: ['username', 'user'], password: ['password'], group: ['groups', 'group', 'folder'],
-  tags: ['tags'], proto: ['protocol'], key: ['keylabel', 'ssh_key', 'key'], file: ['identityfile'], passphrase: ['keypassphrase', 'key_passphrase'], code: ['script'], proxy: ['proxyhost'], node: ['nodetype'],
+  tags: ['tags'], proto: ['protocol'], key: ['keylabel', 'ssh_key', 'key'], file: ['identityfile'], passphrase: ['keypassphrase', 'key_passphrase'], code: ['script'], proxy: ['proxyhost'], proxyKind: ['proxytype'], proxyPort: ['proxyport'], node: ['nodetype'],
 };
 
 function fromCsv(text) {
@@ -65,7 +65,7 @@ function fromJson(text) {
   if (!d?.model_version || !Array.isArray(d.hosts)) return {};
   return {
     hosts: d.hosts.map((h) => ({
-      name: h.label || h.alias, addr: h.address, port: String(h.port ?? ''), user: h.username, password: h.password, group: h.group, tags: (h.tags ?? []).join(','), agent: h.agent_forward ? '1' : '', key: h.key?.label, file: h.identity_file, proxy: h.proxy?.host,
+      name: h.label || h.alias, addr: h.address, port: String(h.port ?? ''), user: h.username, password: h.password, group: h.group, tags: (h.tags ?? []).join(','), agent: h.agent_forward ? '1' : '', key: h.key?.label, file: h.identity_file, proxy: h.proxy?.host, proxyKind: h.proxy?.kind, proxyPort: h.proxy?.port, proxyUser: h.proxy?.username, proxyPassword: h.proxy?.password,
       rules: (h.forwards ?? []).map((f) => ({ name: f.label || `${f.type} ${f.local_port}`, type: f.type.toLowerCase(), bind: String(f.local_port), target: f.type === 'Dynamic' ? '' : address(f.target_host, f.target_port) })),
     })),
     labels: (d.keys ?? []).map((k) => ({ file: base(k.file), name: k.label, passphrase: k.passphrase })),
@@ -113,7 +113,7 @@ function fromPutty(text) {
     }
     const at = (v.HostName ?? '').lastIndexOf('@');
     hosts.push({
-      name, addr: v.HostName?.slice(at + 1), port: v.PortNumber, user: v.UserName || (at > 0 ? v.HostName.slice(0, at) : ''), proto: v.Protocol, file: v.PublicKeyFile, group: v.Folder, agent: v.AgentFwd === '1' ? '1' : '', proxy: v.ProxyMethod !== '0' && v.ProxyHost !== 'proxy' ? v.ProxyHost : '',
+      name, addr: v.HostName?.slice(at + 1), port: v.PortNumber, user: v.UserName || (at > 0 ? v.HostName.slice(0, at) : ''), proto: v.Protocol, file: v.PublicKeyFile, group: v.Folder, agent: v.AgentFwd === '1' ? '1' : '', proxy: +v.ProxyMethod && v.ProxyHost, proxyKind: v.ProxyMethod, proxyPort: v.ProxyPort, proxyUser: v.ProxyUsername, proxyPassword: v.ProxyPassword,
       // L8080=localhost:80,R9000=localhost:90,D1080=
       rules: (v.PortForwardings ?? '').split(',').map((f) => f.match(/^[46]?([LRD])(?:[^=]*:)?(\d+)(?:=(.*))?$/)).filter(Boolean).map(([, t, bind, target]) => ({ name: `${name} ${bind}`, type: { L: 'local', R: 'remote', D: 'dynamic' }[t], bind, target: t === 'D' ? '' : target })),
     });
@@ -132,7 +132,7 @@ function fromMoba(text) {
       if (!m) continue;
       const f = m[2].split('%');
       const host = { name: m[1], group, proto: protos[f[0]] ?? 'another kind of session', addr: f[1], port: f[2], user: f[3] === '<default>' ? '' : f[3] };
-      if (f[0] === '0') Object.assign(host, { jump: f[8], file: f[14], proxy: f[19] > 0 ? f[20] : '', agent: f[34] === '-1' ? '1' : '' });
+      if (f[0] === '0') Object.assign(host, { jump: f[8], file: f[14], proxy: f[19] > 0 && f[20], proxyKind: f[19], proxyPort: f[21], proxyUser: f[22], agent: f[34] === '-1' ? '1' : '' });
       hosts.push(host);
     }
   }
@@ -196,7 +196,7 @@ export function readImport(files) {
     for (const h of part.hosts ?? []) {
       for (const k of ['name', 'addr', 'port', 'user']) h[k] = (h[k] ?? '').trim();
       const proto = (h.proto ?? '').trim();
-      h.proto = /^telnet$/i.test(proto) ? 'telnet' : '';
+      h.proto = /^(telnet|mosh)$/i.test(proto) ? proto.toLowerCase() : '';
       if (!h.addr) out.problems.push(`${h.name || 'A host without a name'} has no address.`);
       else if (!/^(|ssh[12]?|mosh|telnet)$/i.test(proto)) (others[proto] ??= []).push(h.name || h.addr);
       else if (!known.has(where(h))) fresh.push(h);
@@ -212,7 +212,11 @@ export function readImport(files) {
   }
   for (const h of out.hosts) {
     h.name ||= h.addr;
-    if (h.proxy) out.problems.push(`${h.name} connects through the proxy ${h.proxy}, which Mashmellow does not have.`);
+    if (h.proxy) {
+      const kind = { 2: 'socks5', 3: 'http', socks5: 'socks5', http: 'http' }[String(h.proxyKind).toLowerCase()], who = [h.proxyUser, h.proxyPassword].filter(Boolean).map(encodeURIComponent).join(':');
+      if (!kind) out.problems.push(`${h.name} connects through ${h.proxy} in a way that Mashmellow does not have. It knows SOCKS5 and HTTP proxies.`);
+      h.proxy = kind ? `${kind}://${who && who + '@'}${address(h.proxy, h.proxyPort || 1080)}` : '';
+    }
     const wanted = h.key || base(h.file);
     if (!wanted) continue;
     h.key = out.keys.find((k) => (h.file && bare(k.file) === bare(base(h.file))) || k.name === h.key || k.name === safe(h.key) || k.file === base(h.key));

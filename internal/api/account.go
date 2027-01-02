@@ -8,6 +8,7 @@ import (
 	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/httpx"
+	"github.com/Jakethesnkae/Mashmellow/internal/remote"
 	"github.com/Jakethesnkae/Mashmellow/internal/store"
 	"github.com/Jakethesnkae/Mashmellow/internal/syncer"
 )
@@ -77,7 +78,7 @@ func (a *API) accountRoutes(mux *http.ServeMux) {
 }
 
 func (a *API) state(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"ssh": !a.console()}
+	out := map[string]any{"ssh": !a.console(), "computer": remote.Computer}
 	defer func() { httpx.JSON(w, 200, out) }()
 	if !a.mine(r) {
 		out["closed"] = true

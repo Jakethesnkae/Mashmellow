@@ -124,22 +124,42 @@ func (m *Manager) OpenTerminal(vault, host string, cols, rows int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	h := items[host]
+	h := items.Host(host)
 	if h.Kind != "host" {
 		return "", fault.New(404, "That host no longer exists.")
 	}
-	t := &Terminal{ID: crypt.NewID(), Vault: vault, Host: host, Name: h.Data["name"], Started: time.Now(), subs: map[*Viewer]struct{}{}}
+	t := newTerminal(vault, host, h.Data["name"])
 	if h.Data["record"] == "1" {
 		if t.rec, err = newRecorder(m.Store.RecordingPath(t.ID), t.ID, m.Store.Key()); err != nil {
 			return "", err
 		}
 	}
-	var wait func()
-	if h.Data["proto"] == "telnet" {
-		wait, err = m.startTelnet(t, items, h, clamp(cols), clamp(rows))
-	} else {
-		wait, err = m.startShell(t, items, h, clamp(cols), clamp(rows))
-	}
+	cols, rows = clamp(cols), clamp(rows)
+	return m.begin(t, func() (func(), error) {
+		switch h.Data["proto"] {
+		case "telnet":
+			return m.startTelnet(t, items, h)
+		case "serial":
+			return startSerial(t, h)
+		case "mosh":
+			return m.startMosh(t, items, h, cols, rows)
+		}
+		return m.startShell(t, items, h, cols, rows)
+	})
+}
+
+// OpenLocal opens a shell on this computer itself.
+func (m *Manager) OpenLocal(cols, rows int) (string, error) {
+	t := newTerminal("", "", "This computer")
+	return m.begin(t, func() (func(), error) { return startLocal(t, clamp(cols), clamp(rows)) })
+}
+
+func newTerminal(vault, host, name string) *Terminal {
+	return &Terminal{ID: crypt.NewID(), Vault: vault, Host: host, Name: name, Started: time.Now(), subs: map[*Viewer]struct{}{}}
+}
+
+func (m *Manager) begin(t *Terminal, start func() (wait func(), err error)) (string, error) {
+	wait, err := start()
 	if err != nil {
 		t.rec.discard()
 		return "", err
@@ -179,7 +199,7 @@ func (m *Manager) startShell(t *Terminal, items store.Items, h store.Item, cols,
 			s.Setenv(k, v) // most servers only accept the names in their AcceptEnv
 		}
 	}
-	if k := items[h.Data["key"]]; h.Data["agent"] == "1" && k.Kind == "key" {
+	if k := items[h.Data["key"]]; h.Data["agent"] == "1" && (k.Kind == "key" || h.Data["key"] == store.SystemAgent) {
 		if err := forwardAgent(c, s, k); err != nil {
 			t.Write([]byte("Agent forwarding is off: " + err.Error() + "\r\n"))
 		}
