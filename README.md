@@ -44,9 +44,22 @@ Windows and Mac warn about an unknown developer, because that needs a paid
 certificate. On an iPhone the file has to be signed with your own Apple account,
 for example with AltStore.
 
-### Move from Termius
+### Move from another app
 
-Termius has no export of its own. **Hosts → Import** reads what you can get out:
+**Hosts → Import** works in every app and in the browser console. It reads:
+
+| From | What to choose |
+| --- | --- |
+| PuTTY, KiTTY | the `.reg` file that `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg` makes (KiTTY: `HKCU\Software\9bis.com\KiTTY\Sessions`) |
+| MobaXterm | the `.mxtsessions` file you get by exporting your sessions |
+| mRemoteNG | `confCons.xml`, or a CSV export, which has the passwords too |
+| OpenSSH | `~/.ssh/config`, with jump hosts |
+| Anything else | a CSV file with a column for the address |
+
+Choose your private keys along with these files, and hosts get the right one.
+Keys that end in `.ppk` must first be saved as OpenSSH keys in PuTTYgen.
+
+Termius has no export of its own. What can be read:
 
 - the folder made by [termius-export](https://github.com/y01and3/termius-export),
   which reads the data of your own Termius app. It brings hosts, groups, tags,
@@ -54,7 +67,6 @@ Termius has no export of its own. **Hosts → Import** reads what you can get ou
   this project, so look at it before you run it.
 - a CSV file with the columns of the Termius template
 - links from **Share** in Termius, without passwords or keys
-- an SSH config, with jump hosts
 
 Delete the exported files afterwards: passwords and keys in them are not
 encrypted. termius-export leaves out jump hosts, so set those again by hand.

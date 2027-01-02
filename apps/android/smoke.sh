@@ -19,5 +19,6 @@ adb exec-out screencap -p > "${2:-screen.png}"
 adb shell input keyevent HOME
 sleep 30
 answers
-if adb logcat -d | grep -A20 'FATAL EXCEPTION'; then exit 1; fi
+# Only our own crashes: uiautomator, used above, sometimes crashes by itself.
+if adb logcat -d | grep -B1 -A20 'Process: app.mashmellow'; then exit 1; fi
 echo "runs in front and in the background"
