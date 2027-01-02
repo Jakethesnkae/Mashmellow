@@ -52,17 +52,12 @@ func (m *Manager) Run(vault string, hosts []string, code string) ([]RunResult, e
 
 func (m *Manager) runOne(vault, host, code string) RunResult {
 	r := RunResult{Host: host}
-	c, err := m.Connect(vault, host, "")
+	s, c, err := on(m, vault, host, func(c *conn) (*ssh.Session, error) { return c.NewSession() })
 	if err != nil {
 		r.Error = err.Error()
 		return r
 	}
 	defer m.hold(c)()
-	s, err := c.NewSession()
-	if err != nil {
-		r.Error = err.Error()
-		return r
-	}
 	defer s.Close()
 	var buf cappedBuffer
 	s.Stdout, s.Stderr = &buf, &buf

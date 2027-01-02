@@ -1,7 +1,10 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
+	"time"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/fault"
 	"github.com/Jakethesnkae/Mashmellow/internal/wire"
@@ -9,6 +12,7 @@ import (
 
 // News answers a device that says which revisions it has.
 func (s *Store) News(dev *device, have map[string]int64) (wire.News, error) {
+	s.visit(dev, have)
 	n := wire.News{IDs: []string{}, Vaults: []wire.Vault{}}
 	err := s.file.Read(func(d *data) error {
 		for id, v := range d.Vaults {
@@ -33,6 +37,57 @@ func (s *Store) News(dev *device, have map[string]int64) (wire.News, error) {
 	return n, err
 }
 
+func (s *Store) visit(dev *device, have map[string]int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.visits[dev.ID] = visit{time.Now().Unix(), have}
+}
+
+// behind says whether a device with these revisions has something to fetch.
+func behind(d *data, owner string, have map[string]int64) bool {
+	n := 0
+	for id, v := range d.Vaults {
+		if _, ok := v.Members[owner]; ok {
+			n++
+			if have[id] != v.Rev {
+				return true
+			}
+		}
+	}
+	return n != len(have)
+}
+
+// Wait returns true once there is something new for a device, or false after a
+// while without news. Proxies cut connections that are silent for much longer.
+func (s *Store) Wait(ctx context.Context, dev *device, have map[string]int64) (bool, error) {
+	s.visit(dev, have)
+	timeout := time.NewTimer(25 * time.Second)
+	defer timeout.Stop()
+	for {
+		s.mu.Lock()
+		changed := s.changed
+		s.mu.Unlock()
+		news := false
+		err := s.file.Read(func(d *data) error {
+			if d.Devices[dev.ID] == nil {
+				return fault.New(401, "Sign in again.")
+			}
+			news = behind(d, dev.Owner, have)
+			return nil
+		})
+		if err != nil || news {
+			return news, err
+		}
+		select {
+		case <-changed:
+		case <-timeout.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, nil // it went away, so nobody reads this
+		}
+	}
+}
+
 var errStale = fault.New(409, "Another device changed this vault first.")
 
 // Put stores a new version if the device had seen the latest one. Members of
@@ -41,7 +96,7 @@ func (s *Store) Put(dev *device, in wire.Vault) (rev int64, err error) {
 	if len(in.Blob) == 0 || len(in.Blob) > maxVault {
 		return 0, fault.New(413, "That vault is too large.")
 	}
-	return rev, s.file.Change(func(d *data) error {
+	err = s.change(func(d *data) error {
 		v := d.Vaults[in.ID]
 		if v == nil {
 			if in.Rev != 0 {
@@ -72,6 +127,17 @@ func (s *Store) Put(dev *device, in wire.Vault) (rev int64, err error) {
 		rev = v.Rev
 		return nil
 	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if last, ok := s.visits[dev.ID]; ok && err == nil {
+		last.have = maps.Clone(last.have)
+		if last.have == nil {
+			last.have = map[string]int64{}
+		}
+		last.have[in.ID] = rev
+		s.visits[dev.ID] = last
+	}
+	return rev, err
 }
 
 func may(v *wire.Vault, dev *device, need string) error {
@@ -85,7 +151,7 @@ func may(v *wire.Vault, dev *device, need string) error {
 }
 
 func (s *Store) DropVault(dev *device, vid string) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		if err := may(d.Vaults[vid], dev, wire.Owner); err != nil {
 			return err
 		}
@@ -95,7 +161,7 @@ func (s *Store) DropVault(dev *device, vid string) error {
 }
 
 func (s *Store) SetMember(dev *device, vid, name string, m wire.Member) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		v := d.Vaults[vid]
 		if err := may(v, dev, wire.Owner); err != nil {
 			return err
@@ -116,7 +182,7 @@ func (s *Store) SetMember(dev *device, vid, name string, m wire.Member) error {
 }
 
 func (s *Store) DropMember(dev *device, vid, name string) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		v, need := d.Vaults[vid], wire.Owner
 		if name == dev.Owner {
 			need = wire.View // anyone may leave

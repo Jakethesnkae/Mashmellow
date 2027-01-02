@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 const (
 	every   = 10 * time.Second
 	slowest = time.Minute
+	settled = 30 * time.Second // the server tells us about changes, this is only to be sure
 )
 
 // What Status.State can be.
@@ -39,6 +41,8 @@ type Syncer struct {
 	Brief  bool // for the browser console, whose sign-ins should not pile up
 	// Lost is called with each vault this person can no longer open.
 	Lost func(vault string)
+	// Changed is called with each vault whose hosts or keys changed elsewhere.
+	Changed func(vault string)
 
 	one  sync.Mutex // one sync at a time
 	kick chan struct{}
@@ -50,7 +54,7 @@ type Syncer struct {
 }
 
 func New(s *store.Store, device string) *Syncer {
-	y := &Syncer{Store: s, Device: device, Lost: func(string) {}, kick: make(chan struct{}, 1), status: Status{State: Off}, stop: func() {}}
+	y := &Syncer{Store: s, Device: device, Lost: func(string) {}, Changed: func(string) {}, kick: make(chan struct{}, 1), status: Status{State: Off}, stop: func() {}}
 	s.Changed = y.Kick
 	return y
 }
@@ -76,13 +80,14 @@ func (y *Syncer) Start() {
 	y.stop()
 	y.stop = cancel
 	y.mu.Unlock()
+	go y.listen(ctx)
 	go func() {
 		wait := every
 		for {
 			if y.Sync(ctx) == nil {
-				wait = every
+				wait = settled
 			} else {
-				wait = min(wait*2, slowest)
+				wait = min(max(wait, every)*2, slowest)
 			}
 			select {
 			case <-ctx.Done():
@@ -92,6 +97,31 @@ func (y *Syncer) Start() {
 			}
 		}
 	}()
+}
+
+// listen syncs the moment the server has something new. The server answers
+// when that happens, or after a while without news.
+func (y *Syncer) listen(ctx context.Context) {
+	for ctx.Err() == nil {
+		server, token := y.Store.Link()
+		quiet := false // whether asking again right away makes sense
+		if token != "" {
+			have := y.Store.Have()
+			out, err := call[struct{ News bool }](ctx, server, token, "POST", "/wait", wire.Have{Have: have})
+			if err == nil && out.News {
+				err = y.Sync(ctx)
+				quiet = err == nil && !maps.Equal(have, y.Store.Have())
+			} else {
+				quiet = err == nil
+			}
+		}
+		if !quiet {
+			select {
+			case <-ctx.Done():
+			case <-time.After(every):
+			}
+		}
+	}
 }
 
 // Stop returns once a sync that was under way has ended.
@@ -155,24 +185,34 @@ func (y *Syncer) Sync(ctx context.Context) error {
 }
 
 func (y *Syncer) round(ctx context.Context, server, token string) error {
-	me, err := call[wire.Me](ctx, server, token, "GET", "/me", nil)
+	if err := y.exchange(ctx, server, token); err != nil {
+		return err
+	}
+	me, err := call[wire.Me](ctx, server, token, "GET", "/me", nil) // last, so it knows about this sync
 	if err != nil {
 		return err
 	}
 	y.mu.Lock()
 	y.me = me
 	y.mu.Unlock()
+	return nil
+}
+
+func (y *Syncer) exchange(ctx context.Context, server, token string) error {
 	for range 5 { // again only when another device got in between
 		news, err := call[wire.News](ctx, server, token, "POST", "/sync", wire.Have{Have: y.Store.Have()})
 		if err != nil {
 			return err
 		}
-		lost, err := y.Store.Receive(news)
+		lost, changed, err := y.Store.Receive(news)
 		if err != nil {
 			return err
 		}
 		for _, v := range lost {
 			y.Lost(v)
+		}
+		for _, v := range changed {
+			y.Changed(v)
 		}
 		stale := false
 		for _, v := range y.Store.Outgoing() {

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
@@ -32,9 +33,11 @@ const (
 type connID struct{ vault, host string }
 
 // conn is one SSH connection, shared by this device's terminals, files and rules.
-// shortcut: they share the server's MaxSessions limit (10 by default), dial a second connection if people hit it.
 type conn struct {
 	*ssh.Client
+	sftpMu sync.Mutex
+	sftp   *sftp.Client // opened on first use, nil again when the host closes it
+
 	busy  int // open terminals, rules, transfers and hosts reached through this one
 	used  time.Time
 	stale bool // settings changed, so close once the last user of it is done
@@ -107,6 +110,35 @@ func (m *Manager) End(vault string) {
 			go c.Close()
 		}
 	}
+}
+
+// on opens something on the connection to a host. Hosts allow only so many
+// sessions on one connection (10 for OpenSSH), then it goes on with a new one.
+func on[T any](m *Manager, vault, host string, open func(*conn) (T, error)) (T, *conn, error) {
+	c, err := m.Connect(vault, host, "")
+	if err != nil {
+		return *new(T), nil, err
+	}
+	v, err := open(c)
+	var full *ssh.OpenChannelError
+	if !errors.As(err, &full) {
+		return v, c, err
+	}
+	m.mu.Lock()
+	inUse := c.busy > 0
+	if k := (connID{vault, host}); inUse && m.conns[k] == c {
+		delete(m.conns, k)
+		c.stale = true
+	}
+	m.mu.Unlock()
+	if !inUse {
+		return v, c, err // the host refuses this altogether
+	}
+	if c, err = m.Connect(vault, host, ""); err != nil {
+		return v, nil, err
+	}
+	v, err = open(c)
+	return v, c, err
 }
 
 func (m *Manager) hold(c *conn) (release func()) {

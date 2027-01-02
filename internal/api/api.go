@@ -33,7 +33,7 @@ type route func(r *http.Request) (any, error)
 
 func New(s *store.Store, y *syncer.Syncer, m *remote.Manager, key string, web fs.FS) http.Handler {
 	a := &API{store: s, sync: y, remote: m, key: key}
-	y.Lost = m.End
+	y.Lost, y.Changed = m.End, m.Refresh
 	mux := http.NewServeMux()
 	a.accountRoutes(mux)
 	a.vaultRoutes(mux)

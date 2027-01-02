@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
@@ -57,6 +58,27 @@ const (
 
 type Store struct {
 	file *jsonfile.File[data]
+
+	mu      sync.Mutex
+	changed chan struct{}    // closed at the next change
+	visits  map[string]visit // by device, for the overview only, so not on disk
+}
+
+type visit struct {
+	at   int64
+	have map[string]int64
+}
+
+// change saves, then wakes the devices that wait for news.
+func (s *Store) change(fn func(*data) error) error {
+	err := s.file.Change(fn)
+	if err == nil {
+		s.mu.Lock()
+		close(s.changed)
+		s.changed = make(chan struct{})
+		s.mu.Unlock()
+	}
+	return err
 }
 
 func Open(dir string) (*Store, error) {
@@ -68,7 +90,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{f}
+	s := &Store{file: f, changed: make(chan struct{}), visits: map[string]visit{}}
 	return s, f.Change(func(d *data) error {
 		if d.Secret == nil {
 			d.Secret = crypt.Random(32)
@@ -116,7 +138,7 @@ func (s *Store) Register(in wire.Register, setupCode string) (string, error) {
 		return "", err
 	}
 	token := ""
-	err := s.file.Change(func(d *data) error {
+	err := s.change(func(d *data) error {
 		first := len(d.Accounts) == 0
 		if first {
 			if subtle.ConstantTimeCompare(hash([]byte(in.Invite)), hash([]byte(setupCode))) != 1 {
@@ -160,7 +182,7 @@ func addDevice(d *data, owner, name string, brief bool) string {
 var errLogin = fault.New(401, "That name, password or code is not right.")
 
 func (s *Store) Login(in wire.Login) (out wire.Session, err error) {
-	err = s.file.Change(func(d *data) error {
+	err = s.change(func(d *data) error {
 		a := d.Accounts[in.Name]
 		if a == nil || subtle.ConstantTimeCompare(a.Check, hash(in.SignIn)) != 1 {
 			return errLogin
@@ -205,7 +227,7 @@ func (s *Store) who(token string) (*device, error) {
 		return nil, fault.New(401, "Sign in again.")
 	}
 	if time.Since(time.Unix(out.Seen, 0)) > time.Hour { // not a disk write for every sync
-		return out, s.file.Change(func(d *data) error {
+		return out, s.change(func(d *data) error {
 			if v := d.Devices[out.ID]; v != nil {
 				v.Seen = time.Now().Unix()
 			}
@@ -222,10 +244,20 @@ func (s *Store) Me(dev *device) (me wire.Me, err error) {
 			return errLogin
 		}
 		me = wire.Me{Name: a.Name, Admin: a.Admin, TOTP: a.TOTP != nil, Devices: []wire.Device{}, People: map[string][]byte{}}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		for _, v := range d.Devices {
-			if v.Owner == a.Name && !v.expired() {
-				me.Devices = append(me.Devices, wire.Device{ID: v.ID, Name: v.Name, Seen: v.Seen, Current: v.ID == dev.ID})
+			if v.Owner != a.Name || v.expired() {
+				continue
 			}
+			w := wire.Device{ID: v.ID, Name: v.Name, Seen: v.Seen, Current: v.ID == dev.ID}
+			if last, ok := s.visits[v.ID]; ok {
+				w.Seen, w.Synced = last.at, "yes"
+				if behind(d, v.Owner, last.have) {
+					w.Synced = "no"
+				}
+			}
+			me.Devices = append(me.Devices, w)
 		}
 		for n, p := range d.Accounts {
 			me.People[n] = p.Pub
@@ -236,7 +268,7 @@ func (s *Store) Me(dev *device) (me wire.Me, err error) {
 }
 
 func (s *Store) SetPassword(dev *device, in wire.NewPassword) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		a := d.Accounts[dev.Owner]
 		if a == nil || subtle.ConstantTimeCompare(a.Check, hash(in.Old)) != 1 {
 			return fault.New(403, "Your current password is not right.")
@@ -259,7 +291,7 @@ func (s *Store) SetPassword(dev *device, in wire.NewPassword) error {
 // SetTOTP turns two-step sign-in on with a new secret, or off with none. Both
 // need a current code.
 func (s *Store) SetTOTP(dev *device, secret []byte, code string) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		a := d.Accounts[dev.Owner]
 		if a == nil {
 			return errLogin
@@ -286,7 +318,7 @@ func (s *Store) SetTOTP(dev *device, secret []byte, code string) error {
 }
 
 func (s *Store) DropDevice(dev *device, id string) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		if v := d.Devices[id]; v == nil || v.Owner != dev.Owner {
 			return fault.New(404, "That device is not signed in.")
 		}
@@ -304,7 +336,7 @@ func (s *Store) admin(d *data, dev *device) error {
 
 func (s *Store) Invite(dev *device) (string, error) {
 	code := hex.EncodeToString(crypt.Random(8))
-	return code, s.file.Change(func(d *data) error {
+	return code, s.change(func(d *data) error {
 		if err := s.admin(d, dev); err != nil {
 			return err
 		}
@@ -319,7 +351,7 @@ func (s *Store) Invite(dev *device) (string, error) {
 }
 
 func (s *Store) DropAccount(dev *device, name string) error {
-	return s.file.Change(func(d *data) error {
+	return s.change(func(d *data) error {
 		if err := s.admin(d, dev); err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-import { S, load } from './api.js';
+import { S, load, call } from './api.js';
 import { h, svg, act, toast } from './dom.js';
 import { login, unlock, closed } from './views/login.js';
 import { hosts } from './views/hosts.js';
@@ -24,7 +24,7 @@ const pages = {
 };
 
 const root = document.getElementById('app');
-let view = 'hosts', arg;
+let view = 'hosts', arg, drawn;
 
 // go shows a page, or a terminal when view is "terminal" and arg its id.
 export function go(v, a) {
@@ -72,23 +72,29 @@ function draw() {
         h('button', { class: 'nav', 'aria-pressed': String(view === id), onclick: () => go(id) }, svg(icon), name))),
       h('main', { class: 'page' }, pages[view][2]()));
   }
+  const at = drawn === view ? root.querySelector('.page')?.scrollTop : 0;
   root.replaceChildren(h('div', { class: 'shell' }, top(), body));
+  if (at) root.querySelector('.page').scrollTop = at; // an update must not move what someone is reading
+  drawn = view;
   root.querySelector('.nav[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 const same = () => JSON.stringify({ ...S, sync: S.sync.state, vaults: S.vaults.map((v) => ({ ...v, items: v.items.toSorted((a, b) => a.id.localeCompare(b.id)) })).sort((a, b) => a.id.localeCompare(b.id)) });
 
 // Pick up changes from other devices, but never under someone's fingers.
+const busy = () => document.querySelector('dialog, .panel') || document.activeElement?.matches('.page input, .page textarea, .page select');
 async function sync() {
-  if (!S.vaults || document.hidden || view === 'files' || document.querySelector('dialog, .panel') || document.activeElement?.matches('.page input, .page textarea, .page select')) return;
+  if (!S.vaults || document.hidden || busy()) return;
   const before = same();
   try {
+    if (view === 'server' && S.server) await call('POST', '/sync'); // this page shows how the other devices are doing
     await load();
   } catch {
     return;
   }
-  if (!S.vaults || same() === before) return S.vaults ? undefined : draw();
-  if (view === 'terminal' && S.terminals?.some((t) => t.id === arg)) root.querySelector('.top').replaceWith(top());
+  if (!S.vaults) return draw();
+  if (same() === before) return;
+  if (view === 'files' || busy() || (view === 'terminal' && S.terminals.some((t) => t.id === arg))) root.querySelector('.top')?.replaceWith(top());
   else draw();
 }
 setInterval(sync, 5000);

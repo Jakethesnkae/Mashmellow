@@ -66,6 +66,7 @@ type device struct {
 	base string
 	http *http.Client
 	m    *remote.Manager
+	y    *syncer.Syncer
 }
 
 // windowJar sends Secure cookies to this device's own address, as browsers do
@@ -84,7 +85,7 @@ func newDevice(t *testing.T, dir string) *device {
 	m, y := remote.New(s), syncer.New(s, "test device")
 	h := httptest.NewServer(api.New(s, y, m, "window", fstest.MapFS{"index.html": {Data: []byte("hi")}}))
 	t.Cleanup(func() { y.Stop(); m.Shutdown(); h.Close() })
-	d := &device{t, dir, h.URL, &http.Client{Jar: &windowJar{}}, m}
+	d := &device{t, dir, h.URL, &http.Client{Jar: &windowJar{}}, m, y}
 	if s := d.state(); s["closed"] != true || has(s, "vaults") {
 		t.Fatalf("another program on the device gets in: %v", s)
 	}

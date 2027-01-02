@@ -75,6 +75,9 @@ type Device struct {
 	Name    string `json:"name"`
 	Seen    int64  `json:"seen"`
 	Current bool   `json:"current"`
+	// Synced is "yes", "no", or empty when the device has not been back since
+	// the server started.
+	Synced string `json:"synced"`
 }
 
 // Me is what a signed-in person may know about the server.

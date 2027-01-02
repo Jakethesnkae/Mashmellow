@@ -29,6 +29,15 @@ async function backup() {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+// How one of the other devices is doing, in words.
+function deviceState(d) {
+  const ago = Math.max(0, Date.now() / 1000 - d.seen);
+  const seen = ago < 60 ? 'connected now' : 'last here ' + (ago < 3600 ? Math.round(ago / 60) + ' min ago' : ago < 86400 ? Math.round(ago / 3600) + ' h ago' : new Date(d.seen * 1000).toLocaleDateString());
+  if (d.synced === 'yes') return ['yes', 'Up to date, ' + seen];
+  if (d.synced === 'no') return ['no', 'Missing the latest changes, ' + seen + (ago < 60 ? '' : '. It gets them when Mashmellow is opened there')];
+  return ['', seen[0].toUpperCase() + seen.slice(1) + '. Not back since the server was restarted'];
+}
+
 export function server() {
   const line = (title, text, ...b) => h('div', { class: 'card row' }, h('div', { class: 'grow' }, h('strong', {}, title), h('div', { class: 'soft small' }, text)), b);
   const { state, msg, at } = S.sync, online = state === 'ok';
@@ -52,7 +61,8 @@ export function server() {
       online && line('Two-step sign-in', S.totp ? 'On. New devices also need a code from your authenticator app.' : 'Off. Turn it on to ask new devices for a code from an authenticator app.', button(S.totp ? 'Turn off' : 'Turn on', twoStep)),
       online && S.admin && line('Server backup', 'One file with every account and vault, still encrypted.', button('Download', backup))),
     online && h('h2', {}, 'Your devices'),
-    online && h('div', { class: 'stack' }, S.devices.map((d) => line(d.name + (d.current ? ' (this one)' : ''), 'Last seen ' + new Date(d.seen * 1000).toLocaleString(),
+    online && h('p', { class: 'soft' }, ((behind) => behind ? `${behind} of ${S.devices.length} ${behind === 1 ? 'is' : 'are'} not up to date yet.` : S.devices.length === 1 ? 'Sign in on another device to see it here.' : `All ${S.devices.length} are up to date.`)(S.devices.filter((d) => d.synced !== 'yes').length)),
+    online && h('div', { class: 'stack' }, S.devices.toSorted((a, b) => b.seen - a.seen).map((d) => line([h('span', { class: 'dot ' + deviceState(d)[0] }), d.name + (d.current ? ' (this one)' : '')], deviceState(d)[1],
       !d.current && button('Sign out', () => sure('Sign out ' + d.name + '?', 'It stops syncing. What is already on it stays there, so if you lost it, change the passwords and keys it had.', 'Sign out', async () => { await call('DELETE', '/devices/' + d.id); await refresh(); }), 'bad')))),
   ];
 }

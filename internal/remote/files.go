@@ -1,12 +1,14 @@
 package remote
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"sort"
 	"strconv"
+	"sync"
 
 	"github.com/pkg/sftp"
 
@@ -22,19 +24,37 @@ type File struct {
 	Modified string `json:"modified"`
 }
 
-// files opens SFTP for one request. Opening a channel on a live connection is cheap.
-func (m *Manager) files(vault, host string) (*sftp.Client, func(), error) {
-	c, err := m.Connect(vault, host, "")
+func (c *conn) files() (*sftp.Client, error) {
+	c.sftpMu.Lock()
+	defer c.sftpMu.Unlock()
+	if c.sftp != nil {
+		return c.sftp, nil
+	}
+	// Uploads go to a temporary name first, so writing out of order is safe.
+	s, err := sftp.NewClient(c.Client, sftp.UseConcurrentWrites(true))
 	if err != nil {
+		return nil, err
+	}
+	c.sftp = s
+	go func() {
+		s.Wait()
+		c.sftpMu.Lock()
+		c.sftp = nil
+		c.sftpMu.Unlock()
+	}()
+	return s, nil
+}
+
+func (m *Manager) files(vault, host string) (*sftp.Client, func(), error) {
+	s, c, err := on(m, vault, host, (*conn).files)
+	var f *fault.Error
+	if errors.As(err, &f) {
 		return nil, nil, err
 	}
-	release := m.hold(c)
-	s, err := sftp.NewClient(c.Client)
 	if err != nil {
-		release()
 		return nil, nil, fault.New(502, "That host does not offer file transfer: %v", err)
 	}
-	return s, func() { s.Close(); release() }, nil
+	return s, m.hold(c), nil
 }
 
 func fileErr(err error) error {
@@ -66,16 +86,23 @@ func (m *Manager) List(vault, host, dir string) (string, []File, error) {
 	if err != nil {
 		return "", nil, fileErr(err)
 	}
-	out := []File{}
-	for _, i := range infos {
-		isDir := i.IsDir()
-		if i.Mode()&fs.ModeSymlink != 0 {
-			if t, err := s.Stat(path.Join(full, i.Name())); err == nil {
-				isDir = t.IsDir()
-			}
+	out := make([]File, len(infos))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 64)
+	for n, i := range infos {
+		out[n] = File{i.Name(), i.IsDir(), i.Size(), i.Mode().String(), i.ModTime().UTC().Format("2006-01-02T15:04:05Z")}
+		if i.Mode()&fs.ModeSymlink == 0 {
+			continue
 		}
-		out = append(out, File{i.Name(), isDir, i.Size(), i.Mode().String(), i.ModTime().UTC().Format("2006-01-02T15:04:05Z")})
+		slots <- struct{}{} // ask where links lead all at once, not one by one
+		wg.Go(func() {
+			if t, err := s.Stat(path.Join(full, i.Name())); err == nil {
+				out[n].Dir = t.IsDir()
+			}
+			<-slots
+		})
 	}
+	wg.Wait()
 	sort.Slice(out, func(a, b int) bool {
 		if out[a].Dir != out[b].Dir {
 			return out[a].Dir
@@ -137,7 +164,7 @@ func upload(s *sftp.Client, file string, r io.Reader) error {
 		return fileErr(err)
 	}
 	if err = s.Chmod(tmp, mode); err == nil { // before the contents, which may be private
-		_, err = f.ReadFrom(r)
+		_, err = f.ReadFromWithConcurrency(r, 0)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -214,5 +241,12 @@ func (m *Manager) Copy(fromVault, from, file, toVault, to, dir string) error {
 	if i, err := f.Stat(); err != nil || i.IsDir() {
 		return fault.New(400, "Pick a file, not a folder.")
 	}
-	return upload(dst, path.Join(dir, path.Base(file)), f)
+	// Reading ahead through a pipe is many times faster than piece by piece.
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		_, err := f.WriteTo(w)
+		w.CloseWithError(err)
+	}()
+	return upload(dst, path.Join(dir, path.Base(file)), r)
 }

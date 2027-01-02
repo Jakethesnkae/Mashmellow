@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Jakethesnkae/Mashmellow/internal/crypt"
@@ -51,7 +52,14 @@ func (s *Store) PutItem(vid, iid string, in Item) error {
 			}
 		}
 		if in.Kind == "host" {
-			d["addr"] = strings.TrimSpace(d["addr"])
+			for _, f := range []string{"addr", "user", "port"} {
+				if d[f] = strings.TrimSpace(d[f]); d[f] == "" {
+					delete(d, f)
+				}
+			}
+			if n, err := strconv.Atoi(d["port"]); d["port"] != "" && (err != nil || n < 1 || n > 65535) {
+				return fault.New(400, "The port is a number from 1 to 65535.")
+			}
 			if d["password"] == "" && in.Data["forget"] != "1" && old.Data["password"] != "" {
 				d["password"] = old.Data["password"]
 			}

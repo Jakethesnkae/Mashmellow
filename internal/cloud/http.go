@@ -1,9 +1,11 @@
 package cloud
 
 import (
+	"encoding/hex"
 	"io/fs"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,14 @@ func Handler(s *Store, setupCode string, pages ...fs.FS) http.Handler {
 			return nil, err
 		}
 		return s.News(dev, in.Have)
+	}))
+	mux.HandleFunc("POST /v1/wait", a.auth(func(w http.ResponseWriter, r *http.Request, dev *device) (any, error) {
+		in, err := httpx.Body[wire.Have](w, r, small)
+		if err != nil {
+			return nil, err
+		}
+		news, err := s.Wait(r.Context(), dev, in.Have)
+		return map[string]bool{"news": news}, err
 	}))
 	mux.HandleFunc("PUT /v1/vaults/{v}", a.auth(func(w http.ResponseWriter, r *http.Request, dev *device) (any, error) {
 		in, err := httpx.Body[wire.Vault](w, r, maxVault*3/2)
@@ -136,8 +146,20 @@ type raw []byte
 
 func (b raw) MarshalJSON() ([]byte, error) { return b, nil }
 
-// files looks a page up in each folder in turn.
+// files looks a page up in each folder in turn. The tags let a browser keep
+// the console's program, which is large, until it really changes.
 func files(from []fs.FS) http.Handler {
+	tags := map[string]string{}
+	for _, f := range slices.Backward(from) {
+		fs.WalkDir(f, ".", func(name string, e fs.DirEntry, err error) error {
+			if err == nil && !e.IsDir() {
+				if b, err := fs.ReadFile(f, name); err == nil {
+					tags[name] = `"` + hex.EncodeToString(hash(b)[:16]) + `"`
+				}
+			}
+			return nil
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "" {
@@ -145,6 +167,7 @@ func files(from []fs.FS) http.Handler {
 		}
 		for _, f := range from {
 			if i, err := fs.Stat(f, name); err == nil && !i.IsDir() {
+				w.Header().Set("ETag", tags[name])
 				http.FileServerFS(f).ServeHTTP(w, r)
 				return
 			}

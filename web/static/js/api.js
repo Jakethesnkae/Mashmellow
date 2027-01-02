@@ -11,9 +11,9 @@ async function startConsole() {
   const go = new Go();
   const res = await fetch('/app.wasm.gz');
   if (!res.ok) throw new Error('The console is missing from this server. Build it with make server.');
-  const wasm = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const wasm = new Response(res.body.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } });
   const ready = new Promise((r) => (globalThis.mashmellowReady = r));
-  const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
+  const { instance } = await WebAssembly.instantiateStreaming(wasm, go.importObject);
   go.run(instance);
   await ready;
   inPage = true;
@@ -40,13 +40,17 @@ export async function call(method, path, data) {
   throw Object.assign(new Error(out.error ?? 'Something went wrong (' + status + ').'), { extra: out.extra ?? {} });
 }
 
+let asked = 0, shown = 0;
 export async function load() {
+  const turn = ++asked;
   let s = await call('GET', '/state');
   if (s.console) {
     await startConsole();
     s = await call('GET', '/state');
   }
   if (inPage && !s.server) s.fresh = (await (await fetch('/v1/hello')).json()).setup;
+  if (turn < shown) return; // a newer answer was faster
+  shown = turn;
   for (const k of Object.keys(S)) delete S[k];
   Object.assign(S, s);
 }

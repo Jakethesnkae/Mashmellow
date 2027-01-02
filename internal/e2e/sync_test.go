@@ -358,3 +358,54 @@ func TestGuessingIsSlowedDown(t *testing.T) {
 		t.Fatalf("salt for an unknown name: %s then %s", x, y)
 	}
 }
+
+// devices maps what the overview says about each device, by name.
+func (d *device) devices() map[string]string {
+	d.t.Helper()
+	d.syncNow("ok")
+	out := map[string]string{}
+	for _, v := range d.state()["devices"].([]any) {
+		name := "other"
+		if v.(M)["current"] == true {
+			name = "this"
+		}
+		out[name] = v.(M)["synced"].(string)
+	}
+	return out
+}
+
+func TestChangesArriveAtOnceAndTheOverviewKnows(t *testing.T) {
+	s, a := first(t)
+	b := s.device("jake", pass)
+	v := a.path("Personal")
+	a.call("PUT", v+"/items/1", snippet("one", "x"), 200)
+	if got := a.devices(); got["this"] != "yes" || got["other"] != "no" {
+		t.Fatalf("while the other device lacks a change: %v", got)
+	}
+	a.y.Start()
+	b.y.Start()
+	eventually(t, "the other device catches up", func() bool { return b.names("Personal")["one"] && a.devices()["other"] == "yes" })
+	time.Sleep(200 * time.Millisecond) // both are waiting for news now
+	begin := time.Now()
+	a.call("PUT", v+"/items/2", snippet("two", "x"), 200)
+	for !b.names("Personal")["two"] {
+		if time.Since(begin) > 3*time.Second {
+			t.Fatal("a change took more than 3 seconds to arrive")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Logf("a change reached the other device after %v", time.Since(begin).Round(time.Millisecond))
+	s.restart()
+	a.syncNow("ok")
+	if got := a.state()["devices"]; !has(got, "synced:yes") {
+		t.Fatalf("after a server restart: %v", got)
+	}
+}
+
+func TestBadPortsAreRefused(t *testing.T) {
+	d, v := solo(t)
+	for _, p := range []string{"0", "65536", "ssh", "-1"} {
+		d.call("PUT", v+"/items/h", M{"kind": "host", "data": M{"name": "h", "addr": "x", "port": p}}, 400)
+	}
+	d.call("PUT", v+"/items/h", M{"kind": "host", "data": M{"name": "h", "addr": " x ", "port": " 22 "}}, 200)
+}

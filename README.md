@@ -8,7 +8,7 @@ which cannot read what it stores.
 | --- | --- |
 | **Apps** for Windows, Mac, Linux, Android and iPhone | SSH and Telnet terminals, SFTP, port forwarding, snippets, keys. Nothing else is needed. |
 | **Sync server**, in Docker (optional) | Accounts, devices and encrypted vaults. It never connects to your hosts. |
-| **Browser console**, on the sync server (optional) | Edit what is synced, share vaults, invite people, sign out devices. No SSH. |
+| **Browser console**, on the sync server (optional) | See which devices are up to date, edit what is synced, share vaults, invite people, sign out devices. No SSH. |
 
 ## Run a sync server (optional)
 

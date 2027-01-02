@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // shortcut: the whole file is rewritten on every save, move to SQLite past a few thousand hosts.
@@ -103,11 +104,12 @@ func (f *File[T]) Change(fn func(*T) error) error {
 
 // Write replaces a file so that a crash leaves the old or the new one, never half.
 func Write(path string, b []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*") // a name of its own, in case another program saves too
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // gone already, unless something failed
 	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
@@ -118,7 +120,13 @@ func Write(path string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	for range 20 { // on Windows, a virus scanner may be looking at the file just now
+		if err = os.Rename(tmp, path); err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
 		return err
 	}
 	if d, err := os.Open(filepath.Dir(path)); err == nil { // so the new name survives a power cut, where the system can

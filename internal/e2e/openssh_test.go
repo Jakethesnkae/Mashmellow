@@ -122,6 +122,16 @@ func TestRealOpenSSH(t *testing.T) {
 	}
 	d.call("PUT", v+"/hosts/ed25519/file"+f("missing/x"), []byte("x"), 404)
 
+	// OpenSSH allows 10 sessions on a connection, people may want more
+	var many []string
+	for range 13 {
+		many = append(many, d.call("POST", v+"/hosts/ecdsa/terminals", M{"cols": 80, "rows": 24}, 200)["id"].(string))
+	}
+	d.call("GET", v+"/hosts/ecdsa/files"+f("."), nil, 200)
+	for _, id := range many {
+		d.call("DELETE", "/api/terminals/"+id, nil, 200)
+	}
+
 	// a terminal: size, environment, agent, then far more output than a slow
 	// window can take, and Ctrl+C in the middle of endless output
 	id := d.call("POST", v+"/hosts/ed25519/terminals", M{"cols": 80, "rows": 24}, 200)["id"].(string)

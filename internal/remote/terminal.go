@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"errors"
 	"io"
 	"log"
 	"maps"
@@ -165,11 +166,11 @@ func (m *Manager) OpenTerminal(vault, host string, cols, rows int) (string, erro
 }
 
 func (m *Manager) startShell(t *Terminal, items store.Items, h store.Item, cols, rows int) (func(), error) {
-	c, err := m.Connect(t.Vault, t.Host, "")
-	if err != nil {
+	s, c, err := on(m, t.Vault, t.Host, func(c *conn) (*ssh.Session, error) { return c.NewSession() })
+	var f *fault.Error
+	if errors.As(err, &f) {
 		return nil, err
 	}
-	s, err := c.NewSession()
 	if err != nil {
 		return nil, fault.New(502, "%s refused another terminal: %v", t.Name, err)
 	}

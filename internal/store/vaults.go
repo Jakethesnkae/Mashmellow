@@ -220,8 +220,9 @@ func (s *Store) Have() map[string]int64 {
 	return out
 }
 
-// Receive merges what the server sent and returns the vaults this person lost.
-func (s *Store) Receive(n wire.News) (lost []string, err error) {
+// Receive merges what the server sent. It returns the vaults this person lost,
+// and those whose hosts or keys are now different.
+func (s *Store) Receive(n wire.News) (lost, changed []string, err error) {
 	here := map[string]bool{}
 	for _, i := range n.IDs {
 		here[i] = true
@@ -234,14 +235,14 @@ func (s *Store) Receive(n wire.News) (lost []string, err error) {
 		return nil
 	})
 	if quiet {
-		return nil, nil // most syncs, and worth no disk write
+		return nil, nil, nil // most syncs, and worth no disk write
 	}
-	return lost, s.file.Change(func(d *data) error {
+	err = s.file.Change(func(d *data) error {
 		id, err := s.ident(d)
 		if err != nil {
 			return err
 		}
-		lost = nil
+		lost, changed = nil, nil
 		for k, v := range d.Vaults {
 			if v.Rev != 0 && !here[k] {
 				delete(d.Vaults, k)
@@ -270,6 +271,9 @@ func (s *Store) Receive(n wire.News) (lost []string, err error) {
 					return err
 				}
 				m := merge(theirs.Items, mine.Items)
+				if !maps.EqualFunc(connecting(mine.Items), connecting(m), func(a, b Item) bool { return maps.Equal(a.Data, b.Data) }) {
+					changed = append(changed, r.ID)
+				}
 				in.Dirty = !reflect.DeepEqual(m, theirs.Items) && wire.Allows(r.Members[id.Name].Role, wire.Edit)
 				if in.Dirty {
 					theirs.Items = m
@@ -282,6 +286,18 @@ func (s *Store) Receive(n wire.News) (lost []string, err error) {
 		}
 		return nil
 	})
+	return lost, changed, err
+}
+
+// connecting is what open connections were made with.
+func connecting(all Items) Items {
+	out := Items{}
+	for k, i := range all {
+		if i.Kind == "host" || i.Kind == "key" {
+			out[k] = i
+		}
+	}
+	return out
 }
 
 // Outgoing lists the vaults with changes the server lacks.
