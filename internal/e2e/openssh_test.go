@@ -104,7 +104,10 @@ func TestRealOpenSSH(t *testing.T) {
 	cert, _ := os.ReadFile(file + "-cert.pub")
 	d.call("POST", v+"/keys", M{"name": "imported", "private": string(private)}, 400)
 	d.call("POST", v+"/keys", M{"name": "imported", "private": string(private), "passphrase": "wrong"}, 400)
-	d.call("POST", v+"/keys", M{"name": "imported", "private": string(private), "passphrase": "secret phrase", "cert": string(cert)}, 200)
+	again := M{"name": "imported", "private": string(private), "passphrase": "secret phrase", "cert": string(cert)}
+	if a, b := d.call("POST", v+"/keys", again, 200), d.call("POST", v+"/keys", again, 200); a["id"] == "" || a["id"] != b["id"] {
+		t.Fatal("the same key was added twice", a, b)
+	}
 	d.call("PUT", v+"/items/cert", host(addr, M{"name": "cert", "user": me, "key": d.key("imported")["id"]}), 200)
 	d.call("POST", v+"/hosts/cert/connect", M{}, 200)
 

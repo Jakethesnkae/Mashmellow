@@ -16,6 +16,7 @@ app:
 test:
 	go vet ./...
 	go test -race ./...
+	node --test web/import_test.mjs
 
 clean:
 	rm -rf bin web/console/app.wasm.gz web/console/wasm_exec.js

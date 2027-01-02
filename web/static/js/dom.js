@@ -53,12 +53,13 @@ export function field(f) {
   if (f.options) {
     input = h('select', base, f.options.map(([v, t]) => h('option', { value: v }, t)));
     input.value = f.value ?? f.options[0][0];
-  } else if (f.type === 'area') input = h('textarea', { ...base, value: f.value ?? '', placeholder: f.hint });
+  } else if (f.type === 'file') input = h('input', { ...base, type: 'file', multiple: true, webkitdirectory: f.folder });
+  else if (f.type === 'area') input = h('textarea', { ...base, value: f.value ?? '', placeholder: f.hint });
   else input = h('input', { ...base, type: f.type ?? 'text', value: f.value ?? '', placeholder: f.hint, autocomplete: f.autocomplete ?? 'off', inputmode: f.inputmode });
   return h('label', { class: 'field' }, f.label, input);
 }
 
-export const values = (form) => Object.fromEntries([...form.elements].filter((e) => e.name).map((e) => [e.name, e.type === 'checkbox' ? (e.checked ? '1' : '') : e.value]));
+export const values = (form) => Object.fromEntries([...form.elements].filter((e) => e.name).map((e) => [e.name, e.type === 'checkbox' ? (e.checked ? '1' : '') : e.type === 'file' ? [...e.files] : e.value]));
 
 // ask opens a dialog. save may throw, which keeps the dialog open with the
 // reason. It resolves to false when the person backs out.

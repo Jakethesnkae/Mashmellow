@@ -54,7 +54,8 @@ func (a *API) vaultRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, a.remote.AddKey(r.PathValue("v"), in)
+		kid, err := a.remote.AddKey(r.PathValue("v"), in)
+		return map[string]string{"id": kid}, err
 	}))
 	mux.HandleFunc("DELETE /api/local/{id}", a.auth(func(r *http.Request) (any, error) {
 		return nil, a.store.EditLocal(func(items store.Items) error { delete(items, r.PathValue("id")); return nil })

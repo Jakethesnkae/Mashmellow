@@ -1,6 +1,7 @@
 import { S, all, call, canEdit, editable, newId, reach, hostPath, vaultPath, vaultOf } from '../api.js';
-import { h, svg, act, button, chip, field, values, ask, sure, toast } from '../dom.js';
+import { h, svg, act, button, chip, field, values, sure } from '../dom.js';
 import { go, refresh } from '../app.js';
+import { importHosts } from './import.js';
 
 const colors = ['#f59ac0', '#7cc6f7', '#c9b3f5', '#8fd6a8', '#f2e08a', '#a8b6ff'];
 const color = (g) => colors[[...(g || '')].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 0) % colors.length];
@@ -21,7 +22,7 @@ export function hosts() {
     const words = q.toLowerCase().replace(/^ssh\s+/, '');
     const found = items.filter((x) => (!group || x.data.group === group) && (!tag || split(x.data.tags).includes(tag)) && [x.data.name, x.data.addr, x.data.user, x.data.tags, x.data.group].join(' ').toLowerCase().includes(words));
     list.replaceChildren(...found.map(card));
-    if (!found.length) list.append(h('p', { class: 'soft', style: 'grid-column:1/-1' }, items.length ? S.ssh ? 'No saved host matches. Type user@address and press Connect to add one.' : 'No saved host matches.' : 'No hosts yet. Add one, or import your SSH config.'));
+    if (!found.length) list.append(h('p', { class: 'soft', style: 'grid-column:1/-1' }, items.length ? S.ssh ? 'No saved host matches. Type user@address and press Connect to add one.' : 'No saved host matches.' : 'No hosts yet. Add one, or import them from Termius or an SSH config.'));
     return found;
   };
   const quick = async () => {
@@ -50,7 +51,7 @@ export function hosts() {
       h('input', { class: 'grow', style: 'width:auto', 'aria-label': 'Find a host or connect', placeholder: S.ssh ? 'Find a host, or type user@address' : 'Find a host', value: q, autocapitalize: 'off', spellcheck: 'false', oninput: (e) => { q = e.target.value; fill(); } }),
       S.ssh && h('button', { class: 'btn main' }, 'Connect'),
       button('New host', () => edit({ vault: editable()[0].id, id: newId(), data: { group } })),
-      button('Import', importConfig)),
+      button('Import', importHosts)),
     h('h1', {}, 'Hosts'),
     groups.length > 0 && h('div', { class: 'grid' }, groups.map((g) => h('button', { class: 'card row' + (g === group ? ' on' : ''), 'aria-pressed': String(g === group), onclick: () => { group = g === group ? '' : g; go('hosts'); } },
       h('span', { class: 'ico', style: 'background:' + color(g) }, svg('M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z')),
@@ -100,47 +101,4 @@ function edit(x) {
         await refresh();
       }), 'bad')));
   document.querySelector('.body').append(panel);
-}
-
-// parseConfig reads the parts of an OpenSSH config that map to a saved host.
-export function parseConfig(text) {
-  const out = [];
-  let now = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.trim().match(/^(\w+)(?:\s*=\s*|\s+)"?(.*?)"?$/);
-    if (!m || line.trim().startsWith('#')) continue;
-    const key = m[1].toLowerCase();
-    if (key === 'match') now = [];
-    else if (key === 'host') {
-      now = m[2].split(/\s+/).filter((n) => !/[*?!]/.test(n)).map((name) => ({ name, addr: name }));
-      out.push(...now);
-    } else {
-      const f = { hostname: 'addr', user: 'user', port: 'port', proxyjump: 'jump' }[key];
-      if (f) for (const o of now) o[f] = m[2];
-    }
-  }
-  return out;
-}
-
-async function importConfig() {
-  const vaults = editable();
-  const n = await ask({
-    title: 'Import hosts', text: 'Paste your SSH config, usually the file ~/.ssh/config. Keys are added separately in the Keychain.', ok: 'Import',
-    fields: [{ name: 'text', label: 'SSH config', type: 'area', hint: 'Host web\n  HostName 10.0.0.5\n  User deploy' }, { name: 'vault', label: 'Save in', options: vaults.map((v) => [v.id, v.name]) }],
-    save: async (f) => {
-      const found = parseConfig(f.text);
-      if (!found.length) throw new Error('No hosts found in that text.');
-      const have = vaultOf(f.vault).items.filter((i) => i.kind === 'host');
-      const ids = Object.fromEntries(have.map((i) => [i.data.name, i.id]));
-      const fresh = found.filter((o) => !ids[o.name]);
-      for (const o of fresh) ids[o.name] = newId();
-      const put = (o, via) => call('PUT', `${vaultPath(f.vault)}/items/${ids[o.name]}`, { kind: 'host', data: { name: o.name, addr: o.addr, user: o.user ?? '', port: o.port ?? '', via: via ?? '' } });
-      for (const o of fresh) await put(o);
-      for (const o of fresh) if (ids[o.jump] && o.jump !== o.name) await put(o, ids[o.jump]);
-      return { n: fresh.length };
-    },
-  });
-  if (!n) return;
-  await refresh();
-  toast(n.n + (n.n === 1 ? ' host' : ' hosts') + ' imported. Hosts that were already here were left alone.');
 }

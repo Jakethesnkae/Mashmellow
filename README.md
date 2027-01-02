@@ -44,6 +44,22 @@ Windows and Mac warn about an unknown developer, because that needs a paid
 certificate. On an iPhone the file has to be signed with your own Apple account,
 for example with AltStore.
 
+### Move from Termius
+
+Termius has no export of its own. **Hosts → Import** reads what you can get out:
+
+- the folder made by [termius-export](https://github.com/y01and3/termius-export),
+  which reads the data of your own Termius app. It brings hosts, groups, tags,
+  passwords, keys with their passphrase, and port forwarding. It is not part of
+  this project, so look at it before you run it.
+- a CSV file with the columns of the Termius template
+- links from **Share** in Termius, without passwords or keys
+- an SSH config, with jump hosts
+
+Delete the exported files afterwards: passwords and keys in them are not
+encrypted. termius-export leaves out jump hosts, so set those again by hand.
+Mashmellow cannot connect through a proxy; the import lists hosts that need one.
+
 ### Check a download
 
 Releases are signed with a key that is not on GitHub, so a broken-into account
